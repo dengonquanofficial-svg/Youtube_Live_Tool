@@ -1,0 +1,19 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>YoutubeLiveTool</AssemblyName>
+    <RootNamespace>LiveTool.Manager</RootNamespace>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\app.ico</ApplicationIcon>
+    <AssemblyTitle>Youtube Live Tool</AssemblyTitle>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Compile Include="..\Core\*.cs" LinkBase="Core" />
+    <Compile Include="..\Ui\*.cs" LinkBase="Ui" />
+    <!-- build.ps1 đặt LiveEngine.exe, LiveView.exe, ffmpeg/ffprobe (.gz), hướng dẫn vào payload\ -->
+    <EmbeddedResource Include="payload\*" LogicalName="payload/%(Filename)%(Extension)" />
+    <None Remove="payload\**" />
+  </ItemGroup>
+</Project>

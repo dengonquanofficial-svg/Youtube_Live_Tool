@@ -1,0 +1,59 @@
+﻿YOUTUBE LIVE TOOL 1.0.0 - HƯỚNG DẪN TRIỂN KHAI TRÊN VPS (Windows 7 SP1 trở lên)
+==================================================================
+
+1. CÀI ĐẶT
+----------
+- Chép YoutubeLiveTool.exe vào một thư mục riêng có quyền ghi, ví dụ D:\Live\
+  (không đặt trong C:\Program Files).
+- Bấm YoutubeLiveTool.exe. Lần đầu chạy, tool tự tạo đủ cấu trúc:
+      D:\Live\YoutubeLiveTool.exe        <- trình quản lý tổng (file bạn mở)
+      D:\Live\_bin\               <- LiveEngine, LiveView, ffmpeg, ffprobe (dùng để tạo luồng)
+      D:\Live\streams\            <- mỗi luồng là một thư mục con
+      D:\Live\logs\               <- log của tác vụ tự phục hồi
+      D:\Live\settings.json       <- cài đặt chung
+- Tool hỏi có tạo shortcut trên Desktop không (đổi lại trong Cài đặt chung → Shortcut).
+- Bấm "Bật tự phục hồi" khi được hỏi (nên bật).
+
+Windows 7 cần có:
+- Service Pack 1, .NET Framework 4.8.
+- Bản cập nhật KB3140245 và bật TLS 1.2 (chỉ cần nếu dùng Google Drive).
+
+2. CÁCH HOẠT ĐỘNG
+-----------------
+- YoutubeLiveTool.exe chỉ để XEM trạng thái, THÊM luồng, XOÁ luồng đã dừng và MỞ cửa sổ của từng luồng.
+  Tắt YoutubeLiveTool.exe KHÔNG ảnh hưởng luồng nào.
+- Mỗi luồng có 2 chương trình riêng trong thư mục của nó:
+      LiveEngine.exe  chạy ẩn, giám sát ffmpeg của luồng đó
+      LiveView.exe    cửa sổ của luồng: Bắt đầu / Dừng / Video / Đầu ra / Lịch phát / Nhật ký
+  Một luồng sập không kéo luồng khác.
+- Muốn bắt đầu, dừng hay đặt lịch cho luồng nào thì mở cửa sổ của luồng đó.
+  Không có nút bắt đầu hay dừng hàng loạt.
+
+3. VIDEO
+--------
+- Nên dùng video H.264 + AAC, keyframe 2 giây. Trang Video có nút "Chuẩn hoá file chưa đạt"
+  để chuyển mã một lần. Sau đó tool phát bằng chế độ copy, chỉ tốn khoảng 1-3% CPU mỗi luồng.
+- Playlist phát liền mạch trên một kết nối, không ngắt giữa các bài.
+
+4. CHO VPS CHẠY LIÊN TỤC NHIỀU THÁNG
+-----------------------------------
+a) Tự đăng nhập Windows (để tác vụ tự phục hồi chạy sau khi VPS khởi động lại):
+   Win+R → netplwiz → bỏ chọn "Users must enter a user name and password..." → nhập mật khẩu.
+   (Windows 10/11 bản mới: nếu không thấy ô này, đặt
+    HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device\DevicePasswordLessBuildVersion = 0)
+b) Không cho Windows Update tự khởi động lại máy:
+   - Windows 10/11: Settings → Windows Update → Advanced options → Active hours, hoặc
+     gpedit.msc → Computer Configuration → Administrative Templates → Windows Components →
+     Windows Update → "No auto-restart with logged on users for scheduled automatic updates installations" = Enabled.
+   - Windows 7: Control Panel → Windows Update → Change settings → "Download updates but let me choose whether to install them".
+c) Tắt chế độ ngủ: Control Panel → Power Options → High performance;
+   "Put the computer to sleep" = Never; "Turn off hard disk" = Never.
+d) Không đăng xuất (log off) khỏi VPS. Khi thoát Remote Desktop, chỉ bấm dấu X (disconnect).
+
+5. XỬ LÝ SỰ CỐ
+--------------
+- Thẻ luồng màu vàng "Đang kết nối lại": thường do mạng. Engine tự thử lại sau 2 → 5 → 10 → 30 → 60 giây.
+- Màu đỏ "Lỗi": mở cửa sổ luồng → Tổng quan → "Lỗi gần nhất", hoặc trang Nhật ký.
+- Màu xám "Mất liên lạc": engine của luồng đã tắt. Tác vụ tự phục hồi bật lại trong vòng 2 phút.
+- Copy thư mục luồng sang máy khác thì phải nhập lại stream key (key được mã hoá theo máy).
+- Log mỗi luồng ở streams\<tên>\logs\, giữ 14 ngày.
