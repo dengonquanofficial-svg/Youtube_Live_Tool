@@ -152,6 +152,17 @@ namespace LiveTool.Manager
             catch { }
         }
 
+        static bool IsConfig(StreamPaths p, string f)
+        {
+            return string.Equals(Path.GetFullPath(f), Path.GetFullPath(p.ConfigFile), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>File nằm ngay trong thư mục luồng (exe, ffmpeg, config): giữ tới khi mọi thứ khác đã xoá được.</summary>
+        static bool IsCoreFile(StreamPaths p, string f)
+        {
+            return string.Equals(Path.GetDirectoryName(Path.GetFullPath(f)).TrimEnd('\\'), Path.GetFullPath(p.Dir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>Xoá vĩnh viễn thư mục luồng. Trả về danh sách file chưa xoá được (rỗng = xong).</summary>
         public static List<string> Delete(StreamPaths p)
         {
@@ -162,14 +173,28 @@ namespace LiveTool.Manager
             {
                 left.Clear();
                 if (!Directory.Exists(p.Dir)) return left;
+                // config.json xoá sau cùng, chỉ khi mọi file khác đã xoá được: xoá dở thì luồng vẫn còn nguyên, không thành "Thư mục hỏng".
                 foreach (var f in Directory.GetFiles(p.Dir, "*", SearchOption.AllDirectories))
                 {
+                    if (IsCoreFile(p, f)) continue;
                     try
                     {
                         File.SetAttributes(f, FileAttributes.Normal);
                         File.Delete(f);
                     }
                     catch { left.Add(f); }
+                }
+                if (left.Count == 0)
+                {
+                    // Chương trình của luồng trước, config.json sau cùng.
+                    var core = new List<string>(Directory.GetFiles(p.Dir, "*", SearchOption.TopDirectoryOnly));
+                    core.Sort((a, b) => IsConfig(p, a).CompareTo(IsConfig(p, b)));
+                    foreach (var f in core)
+                    {
+                        if (left.Count > 0) { left.Add(f); continue; }
+                        try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); }
+                        catch { left.Add(f); }
+                    }
                 }
                 if (left.Count == 0)
                 {

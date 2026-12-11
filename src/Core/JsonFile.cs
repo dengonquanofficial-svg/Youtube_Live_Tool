@@ -19,14 +19,54 @@ namespace LiveTool.Core
                     using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     {
                         if (fs.Length == 0) return null;
-                        var ser = new DataContractJsonSerializer(typeof(T));
-                        return (T)ser.ReadObject(fs);
+                        var bytes = new byte[fs.Length];
+                        int read = 0;
+                        while (read < bytes.Length)
+                        {
+                            int n = fs.Read(bytes, read, bytes.Length - read);
+                            if (n <= 0) break;
+                            read += n;
+                        }
+                        // File bị cắt cụt (mất điện, ghi dở, sửa tay) thì DataContractJsonSerializer vẫn chấp nhận
+                        // và điền giá trị mặc định cho trường thiếu: coi như hỏng, không dùng.
+                        if (!IsComplete(bytes, read)) return null;
+                        using (var ms = new MemoryStream(bytes, 0, read))
+                        {
+                            var ser = new DataContractJsonSerializer(typeof(T));
+                            return (T)ser.ReadObject(ms);
+                        }
                     }
                 }
+                catch (System.Runtime.Serialization.SerializationException) { return null; }
+                catch (System.Xml.XmlException) { return null; }
                 catch (IOException) { Thread.Sleep(40); }
                 catch (UnauthorizedAccessException) { Thread.Sleep(40); }
             }
             return null;
+        }
+
+        /// <summary>JSON đầy đủ: bắt đầu bằng { và kết thúc bằng }, ngoặc cân bằng (bỏ qua nội dung chuỗi).</summary>
+        static bool IsComplete(byte[] b, int len)
+        {
+            int depth = 0; bool inStr = false, esc = false, started = false, closed = false;
+            for (int i = 0; i < len; i++)
+            {
+                byte c = b[i];
+                if (inStr)
+                {
+                    if (esc) esc = false;
+                    else if (c == (byte)'\\') esc = true;
+                    else if (c == (byte)'"') inStr = false;
+                    continue;
+                }
+                if (c == (byte)' ' || c == (byte)'\t' || c == (byte)'\r' || c == (byte)'\n' || c == 0xEF || c == 0xBB || c == 0xBF) continue;
+                if (closed) return false;
+                if (!started) { if (c != (byte)'{') return false; started = true; }
+                if (c == (byte)'"') inStr = true;
+                else if (c == (byte)'{' || c == (byte)'[') depth++;
+                else if (c == (byte)'}' || c == (byte)']') { depth--; if (depth < 0) return false; if (depth == 0) closed = true; }
+            }
+            return started && closed && !inStr;
         }
 
         public static string Serialize<T>(T obj)

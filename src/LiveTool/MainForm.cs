@@ -147,7 +147,7 @@ namespace LiveTool.Manager
             var s = RootSettings.Load(_root);
             if (s.ShortcutAsked) return;
             s.ShortcutAsked = true;
-            s.Save(_root);
+            try { s.Save(_root); } catch { return; }
             var exe = Application.ExecutablePath;
             if (Shortcuts.PointsTo(Shortcuts.DesktopPath, exe)) return;
             if (!FluentDialog.Confirm(this, "Tạo shortcut trên Desktop?",

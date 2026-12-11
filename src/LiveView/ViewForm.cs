@@ -214,8 +214,28 @@ namespace LiveTool.View
 
         // ======================= Trạng thái =======================
 
+        DateTime _cfgStamp = DateTime.MinValue;
+
+        /// <summary>Engine (tới giờ dừng) hoặc nơi khác có thể ghi config.json: đồng bộ chế độ chạy và lịch vào Cfg đang dùng.</summary>
+        void SyncConfigFromDisk()
+        {
+            try
+            {
+                var stamp = File.GetLastWriteTimeUtc(P.ConfigFile);
+                if (stamp == _cfgStamp) return;
+                var disk = StreamConfig.Load(P);
+                if (disk == null) return; // hỏng/cắt cụt: giữ bản trong bộ nhớ, thử lại lần sau
+                _cfgStamp = stamp;
+                Cfg.RunMode = disk.RunMode;
+                Cfg.Schedule = disk.Schedule;
+                if (!string.IsNullOrEmpty(disk.Name)) Cfg.Name = disk.Name;
+            }
+            catch { }
+        }
+
         internal void RefreshStatus()
         {
+            SyncConfigFromDisk();
             var st = JsonFile.Read<StreamStatus>(P.StatusFile);
             bool alive = ProcessUtil.IsEngineRunning(P);
             var info = Theme.Resolve(st, Cfg, alive);

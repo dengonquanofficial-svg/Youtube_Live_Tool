@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Windows.Forms;
 using LiveTool.Core;
@@ -37,13 +37,14 @@ namespace LiveTool.Manager
                             dlg.Report("Đang tạo thư mục tại " + root + "...", -1);
                             warnings = Bootstrap.Run(root, t => dlg.Report(t, -1));
                         }, out cancelled);
-                        if (err != null) FluentDialog.Error(null, "Không chuẩn bị được thư mục", err.Message + "\n\nHãy đặt YoutubeLiveTool.exe ở thư mục có quyền ghi (ví dụ D:\\Live).");
+                        if (err != null) { FluentDialog.Error(null, "Không chuẩn bị được thư mục", err.Message + "\n\nHãy đặt YoutubeLiveTool.exe ở thư mục có quyền ghi (ví dụ D:\\Live)."); return 1; }
                         else if (warnings != null && warnings.Count > 0) FluentDialog.Error(null, "Cảnh báo", string.Join("\n", warnings.ToArray()));
                     }
                 }
                 catch (Exception ex)
                 {
                     FluentDialog.Error(null, "Không chuẩn bị được thư mục", ex.Message);
+                    return 1;
                 }
                 StreamProvisioner.CleanStaging(root);
                 Recovery.RefreshIfMoved(root);
