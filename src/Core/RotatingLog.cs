@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -17,6 +17,8 @@ namespace LiveTool.Core
         readonly List<string> _secrets = new List<string>();
         public long MaxBytes = 10L * 1024 * 1024;
         public int KeepDays = 14;
+        /// <summary>Tổng dung lượng tối đa của thư mục log (mọi file *.log). 0 = không giới hạn. Quá thì xoá file cũ nhất.</summary>
+        public long MaxTotalBytes = 0;
         string _currentDate = "";
         string _currentFile;
         int _part;
@@ -64,10 +66,12 @@ namespace LiveTool.Core
                         Cleanup();
                     }
                     var fi = new FileInfo(_currentFile);
-                    if (fi.Exists && fi.Length > MaxBytes)
+                    long partMax = MaxTotalBytes > 0 ? Math.Max(256 * 1024, Math.Min(MaxBytes, MaxTotalBytes / 3)) : MaxBytes;
+                    if (fi.Exists && fi.Length > partMax)
                     {
                         _part++;
                         _currentFile = FileFor(date, _part);
+                        Cleanup();
                     }
                     var line = now.ToString("yyyy-MM-dd HH:mm:ss") + " " + level + " " + Redact(msg) + Environment.NewLine;
                     File.AppendAllText(_currentFile, line, Encoding.UTF8);
@@ -93,14 +97,33 @@ namespace LiveTool.Core
             return path;
         }
 
+        /// <summary>Xoá log quá hạn và log cũ nhất khi tổng dung lượng vượt mức. Gọi định kỳ được.</summary>
+        public void Prune()
+        {
+            lock (_lock) Cleanup();
+        }
+
         void Cleanup()
         {
             try
             {
-                var limit = DateTime.Now.AddDays(-KeepDays);
-                foreach (var f in Directory.GetFiles(_dir, _prefix + "-*.log"))
+                if (!Directory.Exists(_dir)) return;
+                var limit = DateTime.Now.AddDays(-Math.Max(1, KeepDays));
+                var files = new List<FileInfo>();
+                foreach (var f in new DirectoryInfo(_dir).GetFiles("*.log"))
                 {
-                    try { if (File.GetLastWriteTime(f) < limit) File.Delete(f); } catch { }
+                    if (f.LastWriteTime < limit) { try { f.Delete(); } catch { } continue; }
+                    files.Add(f);
+                }
+                if (MaxTotalBytes <= 0) return;
+                files.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+                long total = 0;
+                foreach (var f in files) total += f.Length;
+                foreach (var f in files)
+                {
+                    if (total <= MaxTotalBytes) break;
+                    if (_currentFile != null && string.Equals(f.FullName, Path.GetFullPath(_currentFile), StringComparison.OrdinalIgnoreCase)) continue;
+                    try { long len = f.Length; f.Delete(); total -= len; } catch { }
                 }
             }
             catch { }

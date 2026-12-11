@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -156,12 +156,13 @@ namespace LiveTool.View
                     using (var g = Graphics.FromImage(bmp))
                     {
                         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                        g.DrawIcon(new Icon(_baseIcon, 16, 16), new Rectangle(0, 0, 16, 16));
+                        using (var small = new Icon(_baseIcon, 16, 16)) g.DrawIcon(small, new Rectangle(0, 0, 16, 16));
                         using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, 7, 7, 9, 9);
                         using (var b = new SolidBrush(c)) g.FillEllipse(b, 8, 8, 7, 7);
                     }
                     var h = bmp.GetHicon();
-                    var icon = (Icon)Icon.FromHandle(h).Clone();
+                    Icon icon;
+                    using (var tmp = Icon.FromHandle(h)) icon = (Icon)tmp.Clone();
                     Native.DestroyIcon(h);
                     _tray.Icon = icon;
                     if (_trayIcon != null) _trayIcon.Dispose();

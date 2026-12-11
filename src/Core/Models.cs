@@ -244,6 +244,17 @@ namespace LiveTool.Core
         [DataMember(Order = 12)] public VideoRules Rules { get; set; }
         /// <summary>Cách đưa video vào thư mục luồng: copy (mặc định), auto (liên kết cứng nếu cùng ổ), move.</summary>
         [DataMember(Order = 13)] public string ImportMethod { get; set; }
+        /// <summary>Giữ log bao nhiêu ngày (mặc định 7).</summary>
+        [DataMember(Order = 14)] public int LogKeepDays { get; set; }
+        /// <summary>Dung lượng log tối đa cho mỗi luồng, MB (mặc định 20).</summary>
+        [DataMember(Order = 15)] public int LogMaxMB { get; set; }
+
+        /// <summary>Áp giới hạn log vào một RotatingLog.</summary>
+        public void ApplyLogLimits(RotatingLog log)
+        {
+            log.KeepDays = LogKeepDays;
+            log.MaxTotalBytes = (long)LogMaxMB * 1024 * 1024;
+        }
 
         /// <summary>Chép cài đặt phát dùng chung vào config một luồng.</summary>
         public void ApplyTo(StreamConfig c)
@@ -277,6 +288,8 @@ namespace LiveTool.Core
             if (s.StableResetMin < 1) s.StableResetMin = 10;
             if (s.Rules == null) s.Rules = new VideoRules();
             if (s.ImportMethod != "auto" && s.ImportMethod != "move") s.ImportMethod = "copy";
+            if (s.LogKeepDays < 1 || s.LogKeepDays > 365) s.LogKeepDays = 7;
+            if (s.LogMaxMB < 2 || s.LogMaxMB > 2000) s.LogMaxMB = 20;
             return s;
         }
 

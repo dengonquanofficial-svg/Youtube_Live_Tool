@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -216,6 +216,7 @@ namespace LiveTool.Manager
         public static int Run(string root)
         {
             var log = new RotatingLog(RootPaths.LogsDirOf(root), "watchdog");
+            try { RootSettings.Load(root).ApplyLogLimits(log); log.Prune(); } catch { }
             int started = 0;
             foreach (var e in StreamRepository.Scan(root))
             {

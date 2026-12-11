@@ -50,8 +50,15 @@ namespace LiveTool.Engine
 
             try
             {
+                var nextLogPrune = DateTime.MinValue;
                 while (true)
                 {
+                    if (DateTime.UtcNow >= nextLogPrune)
+                    {
+                        // Giới hạn log theo Cài đặt chung (đọc lại mỗi 10 phút): chạy nhiều tháng không tràn ổ.
+                        nextLogPrune = DateTime.UtcNow.AddMinutes(10);
+                        try { RootSettings.Load(_p.RootDir).ApplyLogLimits(_log); _log.Prune(); } catch { }
+                    }
                     if (!Tick()) break;
                     Thread.Sleep(1000);
                 }
@@ -161,6 +168,8 @@ namespace LiveTool.Engine
                     if (_ff.FirstAdvanceUtc != null && (nowUtc - _ff.LastAdvanceUtc).TotalSeconds < 6)
                     {
                         SetState(StreamStates.Live, "Đang phát");
+                        // Đã phát lại ổn định 30 giây: lỗi cũ không còn đúng, xoá khỏi trạng thái (vẫn còn trong log).
+                        if (!string.IsNullOrEmpty(_st.LastError) && (nowUtc - _ff.FirstAdvanceUtc.Value).TotalSeconds >= 30) _st.LastError = "";
                         if (string.IsNullOrEmpty(_st.LiveSinceUtc)) _st.LiveSinceUtc = StreamStatus.Iso(_ff.FirstAdvanceUtc.Value);
                     }
                     else if (_ff.FirstAdvanceUtc == null)
@@ -365,6 +374,7 @@ namespace LiveTool.Engine
             string last = _ff.LastErrorLine;
             bool wasStable = _ff.FirstAdvanceUtc != null && (nowUtc - _ff.FirstAdvanceUtc.Value).TotalMinutes >= _cfg.StableResetMin;
             var tail = _ff.Tail();
+            bool everStreamed = _ff.FirstAdvanceUtc != null;
             _ff.Dispose();
             _ff = null;
             DeletePidFile();
@@ -378,17 +388,25 @@ namespace LiveTool.Engine
             _st.RestartCount++;
 
             var msg = reason ?? ("ffmpeg dừng (mã " + code + ")" + (string.IsNullOrEmpty(last) ? "" : ": " + last));
-            _st.LastError = Hint(msg, tail);
+            _st.LastError = Hint(msg, tail, everStreamed);
             _log.Warn(msg + ". Thử lại sau " + delay + " giây (lần " + _st.RestartCount + ").");
             SetState(StreamStates.Reconnecting, "Đang kết nối lại");
         }
 
-        static string Hint(string msg, string[] tail)
+        static string Hint(string msg, string[] tail, bool everStreamed)
         {
             var all = msg + "\n" + string.Join("\n", tail);
             var lower = all.ToLowerInvariant();
-            if (lower.Contains("connection refused") || lower.Contains("i/o error") || lower.Contains("timed out") || lower.Contains("network"))
-                return msg + " → Kiểm tra kết nối mạng của VPS.";
+            // Không tới được máy chủ: lỗi mạng thật.
+            if (lower.Contains("connection refused") || lower.Contains("timed out") || lower.Contains("unreachable") || (lower.Contains("connection to tcp://") && lower.Contains("failed"))
+                || lower.Contains("failed to resolve") || lower.Contains("no such host") || lower.Contains("cannot resolve") || lower.Contains("could not resolve"))
+                return msg + " → Không kết nối được tới máy chủ. Kiểm tra mạng của VPS.";
+            // Kết nối được nhưng máy chủ đóng ngay khi bắt đầu phát, chưa gửi được dữ liệu nào: YouTube từ chối stream key.
+            if (!everStreamed && (lower.Contains("i/o error") || lower.Contains("broken pipe") || lower.Contains("end of file")
+                || lower.Contains("connection reset") || lower.Contains("error writing") || lower.Contains("server error") || lower.Contains("input/output")))
+                return msg + " → Máy chủ từ chối luồng. Kiểm tra stream key (đúng, chưa bị đổi) và luồng trên YouTube Studio.";
+            if (lower.Contains("i/o error") || lower.Contains("network"))
+                return msg + " → Mất kết nối khi đang phát. Kiểm tra mạng của VPS.";
             if (lower.Contains("non-monotonous") || lower.Contains("non monotonically"))
                 return msg + " → Video trong playlist khác thông số, hãy kiểm tra và chuẩn hoá.";
             if (lower.Contains("no such file") || lower.Contains("could not open"))

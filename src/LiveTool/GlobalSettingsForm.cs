@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -14,7 +14,7 @@ namespace LiveTool.Manager
         readonly string _root;
         readonly ToggleSwitch _recovery;
         readonly InputBox _server, _extra, _clientId, _clientSecret;
-        readonly NumberBox _stall, _backoff, _stable, _keyframe, _minDur;
+        readonly NumberBox _stall, _backoff, _stable, _keyframe, _minDur, _logDays, _logMb;
         readonly ToggleSwitch _warnAudio, _warnVfr, _warnMix;
         readonly SelectBox _import;
         readonly Label _driveState;
@@ -60,6 +60,19 @@ namespace LiveTool.Manager
             var save = new FluentButton("Lưu cho mọi luồng", ButtonKind.Primary);
             save.Click += (s, e) => SaveOutput();
             out1.Add(UiKit.ButtonRow(false, save));
+
+            // ---- Nhật ký ----
+            var logs = page.Add(new CardPanel());
+            logs.Add(UiKit.Heading("Nhật ký", "Log cũ được tự xoá để chạy nhiều tháng không đầy ổ đĩa. Áp dụng cho mọi luồng trong vòng 10 phút, không cần khởi động lại luồng."));
+            _logDays = Num(1, 365, s0.LogKeepDays);
+            logs.Add(new SettingRow("Giữ log trong (ngày)", "Log cũ hơn số ngày này bị xoá. Khuyến nghị 7.", _logDays, 90));
+            _logMb = Num(2, 2000, s0.LogMaxMB);
+            logs.Add(new SettingRow("Dung lượng log mỗi luồng (MB)", "Vượt mức này thì xoá log cũ nhất trước. Khuyến nghị 20 (một luồng thường chỉ ghi vài MB mỗi tháng).", _logMb, 90));
+            var saveLog = new FluentButton("Lưu", ButtonKind.Primary);
+            saveLog.Click += (s, e) => SaveLogs();
+            var pruneNow = new FluentButton("Dọn log ngay", ButtonKind.Secondary);
+            pruneNow.Click += (s, e) => PruneLogsNow();
+            logs.Add(UiKit.ButtonRow(false, saveLog, pruneNow));
 
             // ---- Kiểm tra video ----
             var vr = page.Add(new CardPanel());
@@ -170,6 +183,31 @@ namespace LiveTool.Manager
             }
             if (failed > 0) FluentDialog.Error(this, "Lưu chưa đủ", "Đã áp dụng cho " + n + " luồng, lỗi " + failed + " luồng.");
             else FluentDialog.Info(this, "Đã lưu", "Đã áp dụng cho " + n + " luồng.");
+        }
+
+        void SaveLogs()
+        {
+            var s = RootSettings.Load(_root);
+            s.LogKeepDays = (int)_logDays.Value;
+            s.LogMaxMB = (int)_logMb.Value;
+            s.Save(_root);
+            FluentDialog.Info(this, "Đã lưu", "Các luồng áp dụng giới hạn log mới trong vòng 10 phút.");
+        }
+
+        void PruneLogsNow()
+        {
+            var s = RootSettings.Load(_root);
+            s.LogKeepDays = (int)_logDays.Value;
+            s.LogMaxMB = (int)_logMb.Value;
+            s.Save(_root);
+            int n = 0;
+            var dirs = new System.Collections.Generic.List<string> { RootPaths.LogsDirOf(_root) };
+            foreach (var e in StreamRepository.Scan(_root)) dirs.Add(e.Paths.LogsDir);
+            foreach (var d in dirs)
+            {
+                try { var l = new RotatingLog(d, "_"); s.ApplyLogLimits(l); l.Prune(); n++; } catch { }
+            }
+            FluentDialog.Info(this, "Đã dọn log", "Đã dọn " + n + " thư mục log theo giới hạn hiện tại.");
         }
 
         void SaveRules()
