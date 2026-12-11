@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -209,6 +209,12 @@ namespace LiveTool.Engine
                 var c = StreamConfig.Load(_p);
                 if (c == null) return _cfg != null;
                 bool first = _cfg == null;
+                if (c.MigrateStreamKey())
+                {
+                    // Luồng tạo bằng bản cũ: chuyển stream key sang chìa mã hoá riêng của luồng.
+                    try { c.Save(_p); stamp = File.GetLastWriteTimeUtc(_p.ConfigFile); _log.Info("Đã chuyển stream key sang mã hoá riêng của luồng."); }
+                    catch (Exception mex) { _log.Warn("Chưa chuyển được mã hoá key: " + mex.Message); }
+                }
                 _cfg = c;
                 _cfgStamp = stamp;
                 var key = _cfg.GetStreamKey();

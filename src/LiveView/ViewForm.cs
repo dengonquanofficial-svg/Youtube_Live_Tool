@@ -228,6 +228,8 @@ namespace LiveTool.View
                 _cfgStamp = stamp;
                 Cfg.RunMode = disk.RunMode;
                 Cfg.Schedule = disk.Schedule;
+                Cfg.KeyId = disk.KeyId; // engine có thể vừa chuyển key sang mã hoá riêng
+                Cfg.StreamKeyProtected = disk.StreamKeyProtected;
                 if (!string.IsNullOrEmpty(disk.Name)) Cfg.Name = disk.Name;
             }
             catch { }

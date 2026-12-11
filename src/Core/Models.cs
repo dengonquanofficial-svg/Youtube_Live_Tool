@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.Serialization;
 
@@ -60,6 +60,8 @@ namespace LiveTool.Core
         [DataMember(Order = 13)] public string CreatedAt { get; set; }
         /// <summary>Xáo thứ tự video ngẫu nhiên mỗi vòng (cần từ 2 video).</summary>
         [DataMember(Order = 14)] public bool Shuffle { get; set; }
+        /// <summary>Mã ngẫu nhiên riêng của luồng, dùng làm chìa mã hoá stream key của luồng này.</summary>
+        [DataMember(Order = 15)] public string KeyId { get; set; }
 
         public StreamConfig()
         {
@@ -94,8 +96,22 @@ namespace LiveTool.Core
             if (StreamKeyProtected == null) StreamKeyProtected = "";
         }
 
-        public string GetStreamKey() { return Secret.Unprotect(StreamKeyProtected); }
-        public void SetStreamKey(string key) { StreamKeyProtected = Secret.Protect((key ?? "").Trim()); }
+        public string GetStreamKey() { return Secret.UnprotectFor(StreamKeyProtected, KeyId); }
+        public void SetStreamKey(string key)
+        {
+            if (string.IsNullOrEmpty(KeyId)) KeyId = Secret.NewKeyId();
+            StreamKeyProtected = Secret.ProtectFor((key ?? "").Trim(), KeyId);
+        }
+
+        /// <summary>Key mã hoá kiểu cũ (chìa chung): mã hoá lại bằng chìa riêng của luồng. True nếu đã đổi (cần lưu).</summary>
+        public bool MigrateStreamKey()
+        {
+            if (string.IsNullOrEmpty(StreamKeyProtected) || Secret.IsPerStream(StreamKeyProtected)) return false;
+            var key = Secret.Unprotect(StreamKeyProtected);
+            if (string.IsNullOrEmpty(key)) return false;
+            SetStreamKey(key);
+            return true;
+        }
 
         public static StreamConfig Load(StreamPaths p)
         {

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -11,6 +11,47 @@ namespace LiveTool.Core
     public static class Secret
     {
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("LiveTool.v1.secret");
+
+        const string V2 = "v2:";
+
+        /// <summary>Mã hoá gắn với một luồng: chìa = entropy chung + mã riêng của luồng. Đem sang luồng khác sẽ không giải mã được.</summary>
+        public static string ProtectFor(string plain, string streamKeyId)
+        {
+            if (string.IsNullOrEmpty(plain)) return "";
+            var data = ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), EntropyFor(streamKeyId), DataProtectionScope.LocalMachine);
+            return V2 + Convert.ToBase64String(data);
+        }
+
+        /// <summary>Giải mã key của luồng. Bản cũ (chưa có mã riêng) vẫn đọc được để tự chuyển đổi. Null nếu không giải mã được.</summary>
+        public static string UnprotectFor(string protectedText, string streamKeyId)
+        {
+            if (string.IsNullOrEmpty(protectedText)) return "";
+            if (!protectedText.StartsWith(V2, StringComparison.Ordinal)) return Unprotect(protectedText);
+            if (string.IsNullOrEmpty(streamKeyId)) return null;
+            try
+            {
+                var data = ProtectedData.Unprotect(Convert.FromBase64String(protectedText.Substring(V2.Length)), EntropyFor(streamKeyId), DataProtectionScope.LocalMachine);
+                return Encoding.UTF8.GetString(data);
+            }
+            catch { return null; }
+        }
+
+        public static bool IsPerStream(string protectedText)
+        {
+            return !string.IsNullOrEmpty(protectedText) && protectedText.StartsWith(V2, StringComparison.Ordinal);
+        }
+
+        public static string NewKeyId()
+        {
+            var b = new byte[24];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+            return Convert.ToBase64String(b);
+        }
+
+        static byte[] EntropyFor(string id)
+        {
+            return Encoding.UTF8.GetBytes("LiveTool.v2.stream:" + (id ?? ""));
+        }
 
         public static string Protect(string plain)
         {
