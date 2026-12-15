@@ -1,59 +1,58 @@
-﻿YOUTUBE LIVE TOOL 1.0.0 - HƯỚNG DẪN TRIỂN KHAI TRÊN VPS (Windows 7 SP1 trở lên)
-==================================================================
+﻿YOUTUBE LIVE TOOL 2.0.1 - HƯỚNG DẪN TRIỂN KHAI TRÊN VPS (Windows 7 SP1+ / Server 2012 R2+)
+=======================================================================================
 
-1. CÀI ĐẶT
-----------
-- Chép YoutubeLiveTool.exe vào một thư mục riêng có quyền ghi, ví dụ D:\Live\
-  (không đặt trong C:\Program Files).
-- Bấm YoutubeLiveTool.exe. Lần đầu chạy, tool tự tạo đủ cấu trúc:
-      D:\Live\YoutubeLiveTool.exe        <- trình quản lý tổng (file bạn mở)
-      D:\Live\_bin\               <- LiveEngine, LiveView, ffmpeg, ffprobe (dùng để tạo luồng)
-      D:\Live\streams\            <- mỗi luồng là một thư mục con
-      D:\Live\logs\               <- log của tác vụ tự phục hồi
-      D:\Live\settings.json       <- cài đặt chung
-- Tool hỏi có tạo shortcut trên Desktop không (đổi lại trong Cài đặt chung → Shortcut).
-- Bấm "Bật tự phục hồi" khi được hỏi (nên bật).
+1. CÀI ĐẶT 1-CLICK & NÂNG CẤP (1 FILE .EXE DUY NHẤT)
+---------------------------------------------------
+- Chỉ cần tải duy nhất 1 file YoutubeLiveTool-Setup.exe và chạy bằng 1 cú nhấp đúp:
+  + Máy chưa có phần mềm (cài mới): tự cài gọn vào %LocalAppData%\YoutubeLiveTool\app\
+    (YoutubeLiveTool.exe, LiveEngine.exe, LiveWatchdog.exe, ffmpeg.exe, Uninstall.exe, install.json)
+    và gợi ý lưu dữ liệu (streams\, logs\, settings.json) sang ổ đĩa ngoài NTFS trống nhiều nhất
+    (ví dụ D:\YoutubeLiveTool) để tránh đầy ổ C:\ gây lag VPS.
+  + Máy đã có bản cũ (v1.0.x hoặc v2.0.x): tự nhận diện bản cũ và dữ liệu hiện có,
+    tự gỡ tác vụ Watchdog v1 cũ, giữ nguyên 100% dữ liệu và KHÔNG ngắt các luồng đang live.
+- Sau khi cài xong, có thể xoá file YoutubeLiveTool-Setup.exe ngay.
+- Gỡ cài đặt: vào Control Panel / Settings -> Apps -> Youtube Live Tool
+  (hoặc Start Menu -> Gỡ cài đặt Youtube Live Tool). Có tuỳ chọn giữ lại hoặc xoá dữ liệu.
 
-Windows 7 cần có:
-- Service Pack 1, .NET Framework 4.8.
-- Bản cập nhật KB3140245 và bật TLS 1.2 (chỉ cần nếu dùng Google Drive).
+Windows 7 SP1 cần có:
+- .NET Framework 4.8.
+- KB3140245 (bật TLS 1.2) nếu sử dụng tính năng tải từ Google Drive.
 
-2. CÁCH HOẠT ĐỘNG
------------------
-- YoutubeLiveTool.exe chỉ để XEM trạng thái, THÊM luồng, XOÁ luồng đã dừng và MỞ cửa sổ của từng luồng.
-  Tắt YoutubeLiveTool.exe KHÔNG ảnh hưởng luồng nào.
-- Mỗi luồng có 2 chương trình riêng trong thư mục của nó:
-      LiveEngine.exe  chạy ẩn, giám sát ffmpeg của luồng đó
-      LiveView.exe    cửa sổ của luồng: Bắt đầu / Dừng / Video / Đầu ra / Lịch phát / Nhật ký
-  Một luồng sập không kéo luồng khác.
-- Muốn bắt đầu, dừng hay đặt lịch cho luồng nào thì mở cửa sổ của luồng đó.
-  Không có nút bắt đầu hay dừng hàng loạt.
+2. KIẾN TRÚC HYBRID, BỀN BỈ HÀNG NĂM & GIỜ VIỆT NAM (UTC+7)
+-----------------------------------------------------------
+- Mỗi luồng có 1 tiến trình LiveEngine.exe (x86 ~11–12 MB RAM) và 1 ffmpeg.exe riêng.
+  Một luồng lỗi hoàn toàn không ảnh hưởng các luồng khác.
+- LiveEngine.exe chạy dài hạn không rò rỉ handle/RAM qua hàng nghìn lần kết nối lại,
+  chủ động làm mới phiên FFmpeg mỗi 14 ngày để tránh tràn mốc thời gian FLV 32-bit
+  ở ngày 24.85, và ghi trạng thái đệm nhẹ IOPS để VPS ổn định nhiều luồng.
+- Nếu dùng máy chủ mặc định của YouTube (a.rtmp/a.rtmps) mà lỗi kết nối 3 lần liên tiếp,
+  LiveEngine tự luân phiên sang YouTube Backup Server (?backup=1) để giữ phát sóng.
+- Màn chính YoutubeLiveTool.exe quản lý tất cả pop-up nhỏ trong cùng 1 tiến trình UI.
+  Có nút "Mở tất cả pop-up" và "Xếp lưới pop-up". Đóng màn chính KHÔNG dừng luồng.
+- Bấm thu nhỏ (–) trên pop-up để ẩn xuống khay hệ thống (chấm màu theo trạng thái).
+- Toàn bộ lịch phát (Chạy ngay / Lên lịch / Dừng lúc) và nhật ký cố định theo
+  Giờ Việt Nam (UTC+7), độc lập hoàn toàn với múi giờ cài trên VPS.
 
-3. VIDEO
---------
-- Nên dùng video H.264 + AAC, keyframe 2 giây. Trang Video có nút "Chuẩn hoá file chưa đạt"
-  để chuyển mã một lần. Sau đó tool phát bằng chế độ copy, chỉ tốn khoảng 1-3% CPU mỗi luồng.
-- Playlist phát liền mạch trên một kết nối, không ngắt giữa các bài.
+3. CHẾ ĐỘ WINDOWS SERVICE (VPS TỰ BẬT KHÔNG CẦN ĐĂNG NHẬP & AN TOÀN KHI RDP LOG OFF)
+-----------------------------------------------------------------------------------
+- Mặc định: Task Scheduler gọi LiveWatchdog.exe (~71 KB) mỗi 2 phút và khi đăng nhập
+  Windows (đã tắt giới hạn chạy pin và tắt giới hạn 72 giờ).
+- Nếu VPS có quyền Administrator: vào Cài đặt chung -> bật "Windows Service (VPS 24/7)".
+  + LiveWatchdog.exe chạy ở chế độ dịch vụ hệ thống (Start=Auto, tự khởi động lại nếu lỗi).
+  + Tự động bật lại toàn bộ luồng ngay khi VPS reboot mà KHÔNG cần đăng nhập Windows.
+  + Khi bấm Bắt đầu hoặc + Thêm luồng trên giao diện, Windows Service tự khởi chạy
+    LiveEngine ngay trong Session 0 (< 1 giây), không bị ngắt khi bạn Sign out RDP.
+  + Tự động khoá đệ quy quyền NTFS thư mục dữ liệu và các file cấu hình bên trong
+    chỉ cho bạn + SYSTEM + Administrators (lưu ý: thư mục dữ liệu phải nằm trên ổ NTFS).
 
-4. CHO VPS CHẠY LIÊN TỤC NHIỀU THÁNG
------------------------------------
-a) Tự đăng nhập Windows (để tác vụ tự phục hồi chạy sau khi VPS khởi động lại):
-   Win+R → netplwiz → bỏ chọn "Users must enter a user name and password..." → nhập mật khẩu.
-   (Windows 10/11 bản mới: nếu không thấy ô này, đặt
-    HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device\DevicePasswordLessBuildVersion = 0)
-b) Không cho Windows Update tự khởi động lại máy:
-   - Windows 10/11: Settings → Windows Update → Advanced options → Active hours, hoặc
-     gpedit.msc → Computer Configuration → Administrative Templates → Windows Components →
-     Windows Update → "No auto-restart with logged on users for scheduled automatic updates installations" = Enabled.
-   - Windows 7: Control Panel → Windows Update → Change settings → "Download updates but let me choose whether to install them".
-c) Tắt chế độ ngủ: Control Panel → Power Options → High performance;
-   "Put the computer to sleep" = Never; "Turn off hard disk" = Never.
-d) Không đăng xuất (log off) khỏi VPS. Khi thoát Remote Desktop, chỉ bấm dấu X (disconnect).
-
-5. XỬ LÝ SỰ CỐ
---------------
-- Thẻ luồng màu vàng "Đang kết nối lại": thường do mạng. Engine tự thử lại sau 2 → 5 → 10 → 30 → 60 giây.
-- Màu đỏ "Lỗi": mở cửa sổ luồng → Tổng quan → "Lỗi gần nhất", hoặc trang Nhật ký.
-- Màu xám "Mất liên lạc": engine của luồng đã tắt. Tác vụ tự phục hồi bật lại trong vòng 2 phút.
-- Copy thư mục luồng sang máy khác thì phải nhập lại stream key (key được mã hoá theo máy).
-- Log mỗi luồng ở streams\<tên>\logs\, giữ 14 ngày.
+4. CẤU HÌNH VPS & VIDEO KHUYẾN NGHỊ ĐỂ CHẠY HÀNG NĂM
+----------------------------------------------------
+a) Không cho Windows Update tự khởi động lại máy trong giờ cao điểm (hoặc tắt auto-restart).
+b) Power Options -> High performance; Sleep = Never; Turn off hard disk = Never.
+c) Video đạt chuẩn YouTube Live RTMP:
+   - Hình H.264 8-bit (yuv420p), FPS cố định (CFR), keyframe <= 4 giây (Chuẩn hoá mặc định 2 giây).
+   - Bắt buộc có âm thanh AAC Stereo 44.1 / 48 kHz (video không tiếng sẽ không đẩy được live).
+   - Nếu là video quay điện thoại có cờ xoay (90°/270°) hoặc khác thông số trong playlist,
+     hãy bấm "Chuẩn hoá" 1 lần (bắt buộc dừng luồng trước): tool tự xoay đúng chiều, chèn
+     tiếng chuẩn nếu thiếu và căn khớp hình-tiếng để chạy -c copy nhiều vòng mượt mà, CPU rất thấp.
+d) Nhật ký mặc định giữ 7 ngày / tối đa 20 MB mỗi luồng, tự xoay vòng và dọn cũ.

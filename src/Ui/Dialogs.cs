@@ -5,11 +5,10 @@ using System.Windows.Forms;
 
 namespace LiveTool.Ui
 {
-    /// <summary>Hộp thoại kiểu Windows 11: tiêu đề, nội dung, chi tiết và các nút. Nút mặc định luôn là Huỷ.</summary>
     public class FluentDialog : Form
     {
         public readonly StackPanel Body;
-        readonly Panel _footer;
+        protected readonly Panel _footer;
 
         public FluentDialog(string caption, int width)
         {
@@ -49,11 +48,11 @@ namespace LiveTool.Ui
             ClientSize = new Size(ClientSize.Width, h + _footer.Height);
         }
 
-        /// <summary>Hỏi xác nhận. Trả về true khi người dùng bấm nút xác nhận.</summary>
         public static bool Confirm(IWin32Window owner, string title, string message, string details, string confirmText, bool danger)
         {
             using (var d = new FluentDialog(title, 460))
             {
+                if (owner == null) d.StartPosition = FormStartPosition.CenterScreen;
                 d.Body.Add(UiKit.Subtitle(title));
                 d.Body.Add(UiKit.Body(message));
                 if (!string.IsNullOrEmpty(details))
@@ -66,9 +65,9 @@ namespace LiveTool.Ui
                 var cancel = new FluentButton("Huỷ", ButtonKind.Secondary) { DialogResult = DialogResult.Cancel };
                 d.SetButtons(cancel, ok);
                 d.CancelButton = cancel;
-                d.AcceptButton = cancel; // Enter = Huỷ, tránh xác nhận nhầm
+                d.AcceptButton = cancel;
                 d.Shown += (s, e) => cancel.Focus();
-                return d.ShowDialog(owner) == DialogResult.OK;
+                return owner == null ? d.ShowDialog() == DialogResult.OK : d.ShowDialog(owner) == DialogResult.OK;
             }
         }
 
@@ -86,6 +85,7 @@ namespace LiveTool.Ui
         {
             using (var d = new FluentDialog(title, 460))
             {
+                if (owner == null) d.StartPosition = FormStartPosition.CenterScreen;
                 d.Body.Add(UiKit.Subtitle(title));
                 var m = UiKit.Body(message);
                 m.ForeColor = color;
@@ -94,15 +94,12 @@ namespace LiveTool.Ui
                 d.SetButtons(ok);
                 d.AcceptButton = ok;
                 d.CancelButton = ok;
-                d.ShowDialog(owner);
+                if (owner == null) d.ShowDialog();
+                else d.ShowDialog(owner);
             }
         }
     }
 
-    /// <summary>
-    /// Hộp thoại tiến độ cho việc dài (sao chép, chuẩn hoá, tải Drive). Công việc chạy trên luồng nền;
-    /// nút Huỷ yêu cầu dừng qua CancellationToken.
-    /// </summary>
     public class ProgressDialog : FluentDialog
     {
         readonly WrapLabel _status;
@@ -112,15 +109,24 @@ namespace LiveTool.Ui
         Exception _error;
         bool _done;
 
-        public ProgressDialog(string title, Action<ProgressDialog, CancellationToken> work) : base(title, 520)
+        public ProgressDialog(string title, Action<ProgressDialog, CancellationToken> work, bool cancellable = true) : base(title, 520)
         {
             _work = work;
             Body.Add(UiKit.Subtitle(title));
             _status = Body.Add(UiKit.Body("Đang chuẩn bị..."));
             _bar = Body.Add(new FlatProgress());
-            var cancel = new FluentButton("Huỷ", ButtonKind.Secondary);
-            cancel.Click += (s, e) => { cancel.Enabled = false; _status.Text = "Đang huỷ..."; _cts.Cancel(); };
-            SetButtons(cancel);
+            if (cancellable)
+            {
+                var cancel = new FluentButton("Huỷ", ButtonKind.Secondary);
+                cancel.Click += (s, e) => { cancel.Enabled = false; _status.Text = "Đang huỷ..."; _cts.Cancel(); };
+                SetButtons(cancel);
+            }
+            else
+            {
+                _footer.Visible = false;
+                _footer.Height = 0;
+                Body.Padding = new Padding(20, 16, 20, 20);
+            }
             ControlBox = false;
         }
 
@@ -131,6 +137,7 @@ namespace LiveTool.Ui
             {
                 BeginInvoke((Action)(() =>
                 {
+                    if (IsDisposed) return;
                     if (text != null) _status.Text = text;
                     if (percent >= 0) { _bar.Marquee = false; _bar.Value = percent; }
                     else _bar.Marquee = true;
@@ -147,7 +154,18 @@ namespace LiveTool.Ui
                 try { _work(this, _cts.Token); }
                 catch (Exception ex) { _error = ex; }
                 _done = true;
-                try { BeginInvoke((Action)(() => { DialogResult = _cts.IsCancellationRequested ? DialogResult.Cancel : DialogResult.OK; Close(); })); } catch { }
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (!IsDisposed)
+                        {
+                            DialogResult = _cts.IsCancellationRequested ? DialogResult.Cancel : DialogResult.OK;
+                            Close();
+                        }
+                    }));
+                }
+                catch { }
             }) { IsBackground = true };
             t.Start();
         }
@@ -158,12 +176,19 @@ namespace LiveTool.Ui
             base.OnFormClosing(e);
         }
 
-        /// <summary>Chạy công việc kèm hộp thoại; trả về lỗi (nếu có).</summary>
-        public static Exception Run(IWin32Window owner, string title, Action<ProgressDialog, CancellationToken> work, out bool cancelled)
+        protected override void Dispose(bool disposing)
         {
-            using (var d = new ProgressDialog(title, work))
+            if (disposing) _cts.Dispose();
+            base.Dispose(disposing);
+        }
+
+        public static Exception Run(IWin32Window owner, string title, Action<ProgressDialog, CancellationToken> work, out bool cancelled, bool cancellable = true)
+        {
+            using (var d = new ProgressDialog(title, work, cancellable))
             {
-                d.ShowDialog(owner);
+                if (owner == null) d.StartPosition = FormStartPosition.CenterScreen;
+                if (owner == null) d.ShowDialog();
+                else d.ShowDialog(owner);
                 cancelled = d._cts.IsCancellationRequested;
                 return d._error;
             }

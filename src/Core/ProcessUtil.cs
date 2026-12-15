@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
 using System.Threading;
 
 namespace LiveTool.Core
@@ -10,32 +13,153 @@ namespace LiveTool.Core
     public static class InstanceLock
     {
         public static string EngineName(StreamPaths p) { return "LiveTool.Engine." + p.Key; }
-        public static string ViewName(StreamPaths p) { return "LiveTool.View." + p.Key; }
         public const string ToolName = "LiveTool.Main.";
+        public static string MainQuitEventName(string appDir) { return "Local\\LiveTool.MainQuit." + StreamPaths.HashOf(appDir); }
 
-        /// <summary>Tạo và giữ mutex. Trả về null nếu đã có tiến trình khác giữ.</summary>
-        public static Mutex TryAcquire(string name)
+        public static string WatchdogWakeKey(string dataDir)
         {
+            var t = (dataDir ?? "").Trim().TrimEnd('\\', '/');
+            if (t.Length == 2 && char.IsLetter(t[0]) && t[1] == ':') t += "\\";
+            var clean = string.IsNullOrEmpty(t) ? "" : Path.GetFullPath(t).TrimEnd('\\', '/');
+            return "LiveTool.Watchdog.Wake." + StreamPaths.HashOf(clean);
+        }
+
+        public static string WatchdogWakeEventName(string dataDir)
+        {
+            return "Global\\" + WatchdogWakeKey(dataDir);
+        }
+
+        static EventWaitHandleSecurity BuildSharedEventSecurity()
+        {
+            try
+            {
+                var sec = new EventWaitHandleSecurity();
+                sec.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), EventWaitHandleRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), EventWaitHandleRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize, AccessControlType.Allow));
+                return sec;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static EventWaitHandle CreateSharedWakeEvent(string dataDir)
+        {
+            var key = WatchdogWakeKey(dataDir);
+            try
+            {
+                bool created;
+                var sec = BuildSharedEventSecurity();
+                if (sec != null)
+                    return new EventWaitHandle(false, EventResetMode.AutoReset, "Global\\" + key, out created, sec);
+                return new EventWaitHandle(false, EventResetMode.AutoReset, "Global\\" + key, out created);
+            }
+            catch { }
+
+            try
+            {
+                bool created;
+                return new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\" + key, out created);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static bool SignalWatchdogWake(string dataDir)
+        {
+            var key = WatchdogWakeKey(dataDir);
             foreach (var prefix in new[] { "Global\\", "Local\\" })
             {
                 try
                 {
-                    bool created;
-                    var m = new Mutex(true, prefix + name, out created);
-                    if (created) return m;
-                    // Mutex bị bỏ rơi (tiến trình cũ chết) vẫn có thể chiếm lại được.
-                    try
+                    EventWaitHandle ev;
+                    if (EventWaitHandle.TryOpenExisting(prefix + key, out ev))
                     {
-                        if (m.WaitOne(0)) return m;
+                        using (ev) ev.Set();
+                        return true;
                     }
-                    catch (AbandonedMutexException) { return m; }
-                    m.Dispose();
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        static MutexSecurity BuildSharedSecurity()
+        {
+            try
+            {
+                var sec = new MutexSecurity();
+                sec.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), MutexRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), MutexRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), MutexRights.Modify | MutexRights.Synchronize, AccessControlType.Allow));
+                return sec;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Tạo và giữ mutex. Trả về null nếu đã có tiến trình khác giữ.</summary>
+        public static Mutex TryAcquire(string name)
+        {
+            // Thử Global\ trước (để đồng bộ giữa Session 0 Service và Session 1 UI).
+            try
+            {
+                bool created;
+                var sec = BuildSharedSecurity();
+                Mutex m = sec != null ? new Mutex(true, "Global\\" + name, out created, sec) : new Mutex(true, "Global\\" + name, out created);
+                if (created) return m;
+                try
+                {
+                    if (m.WaitOne(0)) return m;
+                }
+                catch (AbandonedMutexException) { return m; }
+                m.Dispose();
+                return null;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Phân biệt: mutex Global\ đang thuộc tiến trình user khác hay user hiện tại thiếu quyền tạo Global\.
+                try
+                {
+                    Mutex existing;
+                    if (Mutex.TryOpenExisting("Global\\" + name, out existing))
+                    {
+                        existing.Dispose();
+                        return null;
+                    }
+                    // TryOpenExisting trả về false => chưa có mutex Global\ nào, chỉ thiếu quyền SeCreateGlobalPrivilege -> chuyển xuống Local\.
+                }
+                catch (UnauthorizedAccessException)
+                {
                     return null;
                 }
-                catch (UnauthorizedAccessException) { return null; }
-                catch (Exception) { /* thử Local\ */ }
+                catch { }
             }
-            return null;
+            catch { }
+
+            try
+            {
+                bool created;
+                var m = new Mutex(true, "Local\\" + name, out created);
+                if (created) return m;
+                try
+                {
+                    if (m.WaitOne(0)) return m;
+                }
+                catch (AbandonedMutexException) { return m; }
+                m.Dispose();
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         public static bool IsHeld(string name)
@@ -60,25 +184,115 @@ namespace LiveTool.Core
 
     public static class ProcessUtil
     {
-        public static bool IsEngineRunning(StreamPaths p) { return InstanceLock.IsHeld(InstanceLock.EngineName(p)); }
-        public static bool IsViewRunning(StreamPaths p) { return InstanceLock.IsHeld(InstanceLock.ViewName(p)); }
+        public static bool IsEngineRunning(StreamPaths p) { return IsEngineRunning(p, null); }
+
+        /// <summary>
+        /// Kiểm tra LiveEngine của luồng có đang chạy: ưu tiên Mutex (Global/Local),
+        /// sau đó dự phòng theo EnginePid + đường dẫn exe + thời điểm khởi tạo để tránh spawn trùng giữa Session 1 và Session 0 Service.
+        /// </summary>
+        public static bool IsEngineRunning(StreamPaths p, StreamStatus cachedStatus)
+        {
+            if (p == null) return false;
+            if (InstanceLock.IsHeld(InstanceLock.EngineName(p))) return true;
+            var st = cachedStatus ?? JsonFile.Read(p.StatusFile, StreamStatus.FromDict);
+            return IsLiveEnginePidMatch(p, st);
+        }
+
+        public static bool IsLiveEnginePidMatch(StreamPaths p, StreamStatus st)
+        {
+            if (p == null || st == null || st.EnginePid <= 0) return false;
+            try
+            {
+                using (var proc = Process.GetProcessById(st.EnginePid))
+                {
+                    if (proc.HasExited) return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            var img = Native.GetProcessImagePathById(st.EnginePid);
+            if (!string.IsNullOrEmpty(img))
+            {
+                var exe = Path.GetFullPath(p.EngineExe);
+                if (!string.Equals(img, exe, StringComparison.OrdinalIgnoreCase) &&
+                    !img.StartsWith(exe + ".old", StringComparison.OrdinalIgnoreCase) &&
+                    !img.StartsWith(exe + "~RF", StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            else
+            {
+                try
+                {
+                    using (var proc = Process.GetProcessById(st.EnginePid))
+                    {
+                        var expectedName = Path.GetFileNameWithoutExtension(StreamPaths.EngineExeName);
+                        if (!string.Equals(proc.ProcessName, expectedName, StringComparison.OrdinalIgnoreCase))
+                            return false;
+                    }
+                }
+                catch { return false; }
+            }
+
+            var recorded = StreamStatus.ParseIso(st.EngineStartedUtc);
+            if (recorded != null)
+            {
+                DateTime actualUtc;
+                if (Native.TryGetProcessStartUtc(st.EnginePid, out actualUtc))
+                {
+                    if (Math.Abs((actualUtc - recorded.Value).TotalSeconds) > 15.0) return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Yêu cầu MainForm đang mở tự thoát êm (không hỏi xác nhận và không để lại icon ma) khi cài/nâng cấp/gỡ.</summary>
+        public static void RequestMainExit(string appDir, int waitMs)
+        {
+            if (string.IsNullOrWhiteSpace(appDir)) return;
+            var mainExe = Path.Combine(Path.GetFullPath(appDir.TrimEnd('\\', '/')), StreamPaths.ToolExeName);
+            try
+            {
+                EventWaitHandle ev;
+                if (EventWaitHandle.TryOpenExisting(InstanceLock.MainQuitEventName(appDir), out ev))
+                {
+                    using (ev) ev.Set();
+                    long deadline = VnClock.MonoMs + Math.Max(500, waitMs);
+                    while (VnClock.MonoMs < deadline)
+                    {
+                        var procs = FindByExePath(mainExe);
+                        bool any = procs.Count > 0;
+                        foreach (var pr in procs) pr.Dispose();
+                        if (!any) return;
+                        Thread.Sleep(150);
+                    }
+                }
+            }
+            catch { }
+            CloseAll(mainExe, 1000);
+        }
 
         /// <summary>Khởi động LiveEngine.exe của luồng (ẩn, không cửa sổ). Bỏ qua nếu đã chạy.</summary>
         public static bool StartEngine(StreamPaths p, out string error)
         {
             error = null;
             if (IsEngineRunning(p)) return true;
-            if (!File.Exists(p.EngineExe)) { error = "Không tìm thấy " + p.EngineExe; return false; }
+            var exe = p.EngineExe;
+            if (!File.Exists(exe)) { error = "Không tìm thấy " + exe; return false; }
             try
             {
-                var psi = new ProcessStartInfo(p.EngineExe)
+                var psi = new ProcessStartInfo(exe, "--dir " + Quote(p.Dir))
                 {
                     WorkingDirectory = p.Dir,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
-                Process.Start(psi);
-                // Chờ engine giữ mutex (tối đa 5 giây) để giao diện báo đúng.
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null) { error = "Không khởi chạy được LiveEngine."; return false; }
+                }
                 for (int i = 0; i < 50; i++)
                 {
                     if (IsEngineRunning(p)) return true;
@@ -93,39 +307,20 @@ namespace LiveTool.Core
             }
         }
 
-        /// <summary>Mở cửa sổ luồng, hoặc đưa lên trước nếu đang mở.</summary>
-        public static bool OpenView(StreamPaths p, out string error)
-        {
-            error = null;
-            if (IsViewRunning(p))
-            {
-                if (ActivateExisting(p.ViewExe)) return true;
-            }
-            if (!File.Exists(p.ViewExe)) { error = "Không tìm thấy " + p.ViewExe; return false; }
-            try
-            {
-                Native.AllowSetForegroundWindow(Native.ASFW_ANY);
-                Process.Start(new ProcessStartInfo(p.ViewExe) { WorkingDirectory = p.Dir, UseShellExecute = false });
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                return false;
-            }
-        }
-
         public static List<Process> FindByExePath(string exePath)
         {
             var list = new List<Process>();
+            if (string.IsNullOrEmpty(exePath)) return list;
             var name = Path.GetFileNameWithoutExtension(exePath);
             foreach (var proc in Process.GetProcessesByName(name))
             {
                 try
                 {
-                    var f = proc.MainModule.FileName;
-                    // Bản cũ đang chạy có thể đã bị đổi tên thành <exe>.old-... khi cập nhật (xem Bootstrap).
-                    if (string.Equals(f, exePath, StringComparison.OrdinalIgnoreCase) || f.StartsWith(exePath + ".old", StringComparison.OrdinalIgnoreCase))
+                    var f = Native.GetProcessImagePath(proc);
+                    if (!string.IsNullOrEmpty(f) &&
+                        (string.Equals(f, exePath, StringComparison.OrdinalIgnoreCase) ||
+                         f.StartsWith(exePath + ".old", StringComparison.OrdinalIgnoreCase) ||
+                         f.StartsWith(exePath + "~RF", StringComparison.OrdinalIgnoreCase)))
                     {
                         list.Add(proc);
                         continue;
@@ -172,6 +367,46 @@ namespace LiveTool.Core
             }
         }
 
+        /// <summary>Dừng chính xác tiến trình theo PID + StartTime + tên tiến trình (chống tái sử dụng PID).</summary>
+        public static bool KillProcessIfMatch(int pid, long expectedStartTicks, string expectedProcessName)
+        {
+            if (pid <= 0) return false;
+            try
+            {
+                using (var proc = Process.GetProcessById(pid))
+                {
+                    if (!string.IsNullOrEmpty(expectedProcessName) &&
+                        !string.Equals(proc.ProcessName, expectedProcessName, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    if (expectedStartTicks > 0 &&
+                        Math.Abs(proc.StartTime.ToUniversalTime().Ticks - expectedStartTicks) > TimeSpan.TicksPerSecond * 2)
+                        return false;
+                    proc.Kill();
+                    proc.WaitForExit(5000);
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Dọn các file *.old-* đã thôi chạy trong thư mục.</summary>
+        public static void CleanOldBinaries(string dir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                foreach (var pat in new[] { "*.old-*", "*~RF*.TMP" })
+                    foreach (var old in Directory.GetFiles(dir, pat))
+                    {
+                        try { File.Delete(old); } catch { }
+                    }
+            }
+            catch { }
+        }
+
         /// <summary>Độ dài video: hh:mm:ss (có ngày nếu ≥ 24 giờ).</summary>
         public static string FormatDuration(TimeSpan t)
         {
@@ -200,7 +435,7 @@ namespace LiveTool.Core
         {
             if (string.IsNullOrEmpty(arg)) return "\"\"";
             if (arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return arg;
-            var sb = new System.Text.StringBuilder("\"");
+            var sb = new StringBuilder("\"");
             int bs = 0;
             foreach (var c in arg)
             {

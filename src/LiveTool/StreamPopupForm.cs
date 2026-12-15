@@ -1,44 +1,52 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Threading;
 using System.Windows.Forms;
 using LiveTool.Core;
 using LiveTool.Ui;
 
-namespace LiveTool.View
+namespace LiveTool.Manager
 {
     /// <summary>
-    /// Cửa sổ NHỎ của một luồng (mặc định): tên, trạng thái, thông số chạy, Bắt đầu / Dừng / Chi tiết.
-    /// Nhỏ để xếp được hàng chục cửa sổ trên màn hình. Bấm X khi luồng đang chạy: hỏi xác nhận,
-    /// đồng ý thì luồng ngắt kết nối hoàn toàn rồi cửa sổ mới đóng. Thu nhỏ (–) thì luồng vẫn phát.
+    /// Cửa sổ pop-up nhỏ của một luồng (300×178) chạy chung tiến trình UI với MainForm.
+    /// Nhận snapshot từ quét nền của MainForm; bấm X khi đang phát giữ đúng 2 nút ("Dừng luồng và đóng" / "Huỷ");
+    /// thu nhỏ (–) xuống khay hệ thống vẫn tiếp tục phát.
     /// </summary>
-    public sealed class ViewForm : Form
+    public sealed class StreamPopupForm : Form
     {
         internal readonly StreamPaths P;
         internal StreamConfig Cfg;
-        readonly System.Windows.Forms.Timer _timer;
+        readonly Action _requestRefresh;
         readonly StatusDot _dot;
         readonly Label _name, _state, _mode, _line1, _line2;
         readonly FluentButton _start, _stop, _details;
         readonly Dictionary<string, Label> _m = new Dictionary<string, Label>();
         readonly NotifyIcon _tray;
-        readonly EventWaitHandle _showSignal;
-        RegisteredWaitHandle _showWait;
+        readonly ContextMenuStrip _trayMenu;
         Icon _baseIcon, _trayIcon;
         Color _trayColor = Color.Empty;
+        string _trayText = "";
         DetailsForm _detailsForm;
         bool _closeConfirmed;
         bool _stopping;
+        bool _runNowMode;
+        bool _normalizing;
+        DateTime _cfgStamp = DateTime.MinValue;
 
-        public ViewForm(StreamPaths p, StreamConfig cfg, int detailsPage)
+        /// <summary>Đặt true khi MainForm đóng sau khi người dùng xác nhận: đóng mọi pop-up mà không dừng luồng.</summary>
+        public bool ForceCloseWithoutStopping { get; set; }
+
+        public StreamPopupForm(StreamPaths p, StreamConfig cfg, int detailsPage, Action requestRefresh)
         {
             P = p;
             Cfg = cfg;
+            _requestRefresh = requestRefresh;
+
+            SuspendLayout();
             Theme.ApplyForm(this);
             var title = string.IsNullOrEmpty(cfg.Name) ? p.Name : cfg.Name;
             Text = title;
@@ -56,7 +64,6 @@ namespace LiveTool.View
             UiKit.Hint(_name, title + "\n" + p.Dir);
             Controls.AddRange(new Control[] { _dot, _name, _mode, _state });
 
-            // Thông số: 4 cột trên một dải
             var strip = new Panel { Location = new Point(pad, 54), Size = new Size(w, 40), BackColor = Theme.Subtle };
             strip.Paint += (s, e) => { using (var pen = new Pen(Theme.CardBorder)) e.Graphics.DrawRectangle(pen, 0, 0, strip.Width - 1, strip.Height - 1); };
             var keys = new[] { "FPS", "Bitrate", "Tốc độ", "Đã phát" };
@@ -88,38 +95,31 @@ namespace LiveTool.View
             _details.Location = new Point(pad + w - 72, 140);
             UiKit.Hint(_start, "Bắt đầu theo lịch đã đặt: Chạy ngay hoặc chờ tới giờ bắt đầu.");
             UiKit.Hint(_stop, "Dừng luồng, ngắt kết nối hoàn toàn và không tự bật lại.");
-            UiKit.Hint(_details, "Video, lịch phát, stream key, nhật ký.");
+            UiKit.Hint(_details, "Video, lịch phát (UTC+7), stream key, nhật ký.");
             _start.Click += (s, e) => StartStream();
             _stop.Click += (s, e) => { if (ConfirmStop(false)) StopStream(); };
             _details.Click += (s, e) => OpenDetails(0);
             Controls.AddRange(new Control[] { _start, _stop, _details });
 
-            // Khay hệ thống: thu nhỏ (–) thì cửa sổ ẩn xuống khay, luồng vẫn phát.
-            var menu = new ContextMenuStrip { Renderer = new FlatMenuRenderer(), ShowImageMargin = false, Font = Theme.Body };
-            menu.Items.Add("Mở cửa sổ", null, (s, e) => RestoreFromTray());
-            menu.Items.Add("Chi tiết", null, (s, e) => { RestoreFromTray(); OpenDetails(0); });
-            _tray = new NotifyIcon { Icon = _baseIcon ?? SystemIcons.Application, Text = Trim63(title), ContextMenuStrip = menu, Visible = false };
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ResumeLayout(false);
+            PerformAutoScale();
+            ResumeLayout(true);
+
+            _trayMenu = new ContextMenuStrip { Renderer = new FlatMenuRenderer(), ShowImageMargin = false, Font = Theme.Body };
+            _trayMenu.Items.Add("Mở cửa sổ", null, (s, e) => RestoreFromTray());
+            _trayMenu.Items.Add("Chi tiết", null, (s, e) => { RestoreFromTray(); OpenDetails(0); });
+            _tray = new NotifyIcon { Icon = _baseIcon ?? SystemIcons.Application, Text = Trim63(title), ContextMenuStrip = _trayMenu, Visible = false };
             _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
             Resize += (s, e) => { if (WindowState == FormWindowState.Minimized) HideToTray(); };
 
-            // Mở LiveView.exe lần nữa khi cửa sổ đang ở khay: tiến trình mới báo qua sự kiện này để hiện lại.
-            bool created;
-            _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, InstanceLock.ViewName(p) + ".show", out created);
-            _showWait = ThreadPool.RegisterWaitForSingleObject(_showSignal, (st, to) =>
-            {
-                try { BeginInvoke((Action)RestoreFromTray); } catch { }
-            }, null, -1, false);
-
             PlaceWindow();
-            _timer = new System.Windows.Forms.Timer { Interval = 2000 };
-            _timer.Tick += (s, e) => RefreshStatus();
-            _timer.Start();
             Shown += (s, e) =>
             {
-                RefreshStatus();
+                RefreshImmediate();
                 if (detailsPage >= 0) OpenDetails(detailsPage);
             };
-            LocationChanged += (s, e) => SavePlacement();
         }
 
         static string Trim63(string s) { return s.Length > 63 ? s.Substring(0, 62) + "…" : s; }
@@ -132,7 +132,7 @@ namespace LiveTool.View
             if (_detailsForm != null && _detailsForm.Visible) _detailsForm.Hide();
         }
 
-        void RestoreFromTray()
+        public void RestoreFromTray()
         {
             if (IsDisposed) return;
             ShowInTaskbar = true;
@@ -140,13 +140,17 @@ namespace LiveTool.View
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             _tray.Visible = false;
             Activate();
-            RefreshStatus();
+            RefreshImmediate();
         }
 
-        /// <summary>Biểu tượng khay = biểu tượng app + chấm màu trạng thái; chỉ vẽ lại khi màu đổi (không rò handle).</summary>
         void UpdateTray(Color c, string text)
         {
-            _tray.Text = Trim63(text);
+            var trimmed = Trim63(text ?? "");
+            if (trimmed != _trayText)
+            {
+                _trayText = trimmed;
+                _tray.Text = trimmed;
+            }
             if (c == _trayColor || _baseIcon == null) return;
             _trayColor = c;
             try
@@ -176,7 +180,6 @@ namespace LiveTool.View
 
         string PlacementFile { get { return Path.Combine(P.StateDir, "window.txt"); } }
 
-        /// <summary>Mở lại đúng chỗ cũ; lần đầu thì xếp lưới theo thứ tự luồng để không chồng lên nhau.</summary>
         void PlaceWindow()
         {
             try
@@ -193,10 +196,13 @@ namespace LiveTool.View
                 }
             }
             catch { }
+
             int index = 0;
             try
             {
-                var dirs = Directory.GetDirectories(Path.GetDirectoryName(P.Dir)).Where(d => !Path.GetFileName(d).StartsWith(".")).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+                var dirs = Directory.GetDirectories(Path.GetDirectoryName(P.Dir))
+                    .Where(d => !Path.GetFileName(d).StartsWith("."))
+                    .OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
                 index = Math.Max(0, dirs.FindIndex(d => string.Equals(d, P.Dir, StringComparison.OrdinalIgnoreCase)));
             }
             catch { }
@@ -207,98 +213,161 @@ namespace LiveTool.View
             Location = new Point(wa.Left + (slot % cols) * (Width + 6), wa.Top + (slot / cols) * (Height + 6));
         }
 
-        void SavePlacement()
+        protected override void OnResizeEnd(EventArgs e)
         {
-            if (!IsHandleCreated || WindowState != FormWindowState.Normal) return;
-            try { Directory.CreateDirectory(P.StateDir); File.WriteAllText(PlacementFile, Left + "," + Top); } catch { }
+            base.OnResizeEnd(e);
+            SavePlacementNow();
         }
 
-        // ======================= Trạng thái =======================
+        public void SavePlacementNow()
+        {
+            if (!IsHandleCreated || WindowState != FormWindowState.Normal || !Visible) return;
+            try { JsonFile.WriteTextAtomic(PlacementFile, Left + "," + Top); } catch { }
+        }
 
-        DateTime _cfgStamp = DateTime.MinValue;
+        // ======================= Cập nhật trạng thái =======================
 
-        /// <summary>Engine (tới giờ dừng) hoặc nơi khác có thể ghi config.json: đồng bộ chế độ chạy và lịch vào Cfg đang dùng.</summary>
+        static void CopyDynamicConfigFields(StreamConfig src, StreamConfig dst)
+        {
+            if (src == null || dst == null) return;
+            dst.RunMode = src.RunMode;
+            dst.Schedule = src.Schedule;
+            dst.KeyId = src.KeyId;
+            dst.StreamKeyProtected = src.StreamKeyProtected;
+            dst.Server = src.Server;
+            dst.ExtraOutputArgs = src.ExtraOutputArgs;
+            dst.StallTimeoutSec = src.StallTimeoutSec;
+            dst.BackoffMaxSec = src.BackoffMaxSec;
+            dst.StableResetMin = src.StableResetMin;
+            if (!string.IsNullOrEmpty(src.Name)) dst.Name = src.Name;
+        }
+
         void SyncConfigFromDisk()
         {
             try
             {
+                if (!File.Exists(P.ConfigFile)) return;
                 var stamp = File.GetLastWriteTimeUtc(P.ConfigFile);
                 if (stamp == _cfgStamp) return;
                 var disk = StreamConfig.Load(P);
-                if (disk == null) return; // hỏng/cắt cụt: giữ bản trong bộ nhớ, thử lại lần sau
+                if (disk == null) return;
                 _cfgStamp = stamp;
-                Cfg.RunMode = disk.RunMode;
-                Cfg.Schedule = disk.Schedule;
-                Cfg.KeyId = disk.KeyId; // engine có thể vừa chuyển key sang mã hoá riêng
-                Cfg.StreamKeyProtected = disk.StreamKeyProtected;
-                if (!string.IsNullOrEmpty(disk.Name)) Cfg.Name = disk.Name;
+                CopyDynamicConfigFields(disk, Cfg);
             }
             catch { }
         }
 
-        internal void RefreshStatus()
+        internal void RefreshImmediate()
         {
-            SyncConfigFromDisk();
-            var st = JsonFile.Read<StreamStatus>(P.StatusFile);
-            bool alive = ProcessUtil.IsEngineRunning(P);
+            if (IsDisposed) return;
+            var entry = StreamRepository.Load(P);
+            ApplySnapshot(entry);
+            if (_requestRefresh != null) _requestRefresh();
+        }
+
+        public void ApplySnapshot(StreamEntry entry)
+        {
+            if (IsDisposed || entry == null) return;
+            if (entry.Config != null)
+            {
+                if (entry.ConfigLastWriteUtc == DateTime.MinValue || entry.ConfigLastWriteUtc != _cfgStamp)
+                {
+                    if (entry.ConfigLastWriteUtc != DateTime.MinValue) _cfgStamp = entry.ConfigLastWriteUtc;
+                    CopyDynamicConfigFields(entry.Config, Cfg);
+                }
+            }
+            else
+            {
+                SyncConfigFromDisk();
+            }
+            var st = entry.Status;
+            bool alive = entry.EngineAlive;
             var info = Theme.Resolve(st, Cfg, alive);
             if (_stopping && !alive) _stopping = false;
             var color = _stopping ? Theme.Yellow : info.Color;
             var stateText = _stopping ? "Đang ngắt kết nối..." : info.Label;
-            UpdateTray(color, (string.IsNullOrEmpty(Cfg.Name) ? P.Name : Cfg.Name) + " · " + stateText);
-            if (!Visible) return; // đang ở khay: không cập nhật giao diện
+            var streamTitle = string.IsNullOrEmpty(Cfg.Name) ? P.Name : Cfg.Name;
+            UpdateTray(color, streamTitle + " · " + stateText);
+
+            if (!Visible) return;
 
             _dot.DotColor = color;
-            _state.Text = stateText;
-            _state.ForeColor = info.State == StreamStates.Error ? Theme.Danger : Theme.Text;
-            _mode.Text = Cfg.Schedule.IsScheduled ? "Lên lịch" : "Chạy ngay";
+            if (_state.Text != stateText) _state.Text = stateText;
+            var scColor = info.State == StreamStates.Error ? Theme.Danger : Theme.Text;
+            if (_state.ForeColor != scColor) _state.ForeColor = scColor;
+
+            var modeText = Cfg.Schedule.IsScheduled ? "Lên lịch" : "Chạy ngay";
+            if (_mode.Text != modeText) _mode.Text = modeText;
             UiKit.Hint(_mode, Cfg.Schedule.Describe());
+
             string sched = "";
             if (st != null && alive && Cfg.RunMode != RunModes.Stopped) sched = st.ScheduleText ?? "";
-            else if (Cfg.RunMode == RunModes.Stopped && Cfg.Schedule.StopAt != null) sched = "Dừng " + ScheduleConfig.FormatWhen(Cfg.Schedule.StopAt.Value, DateTime.Now);
+            else if (Cfg.RunMode == RunModes.Stopped && Cfg.Schedule.StopAt != null)
+                sched = "Dừng " + ScheduleConfig.FormatWhen(Cfg.Schedule.StopAt.Value, VnClock.Now);
 
             bool live = info.State == StreamStates.Live && st != null && !_stopping;
             var since = st != null ? StreamStatus.ParseIso(st.LiveSinceUtc) : null;
-            _m["FPS"].Text = live && st.Fps > 0 ? st.Fps.ToString("0", CultureInfo.InvariantCulture) : "–";
-            _m["Bitrate"].Text = live && st.BitrateKbps > 0 ? st.BitrateKbps.ToString("0", CultureInfo.InvariantCulture) + " kbps" : "–";
-            _m["Tốc độ"].Text = live && st.Speed > 0 ? st.Speed.ToString("0.00", CultureInfo.InvariantCulture) + "x" : "–";
-            _m["Tốc độ"].ForeColor = live && st.Speed > 0 && st.Speed < 0.95 ? Theme.Danger : Theme.Text;
-            _m["Đã phát"].Text = live && since != null ? ProcessUtil.FormatUptime(DateTime.UtcNow - since.Value) : "–";
+            SetText(_m["FPS"], live && st.Fps > 0 ? st.Fps.ToString("0", CultureInfo.InvariantCulture) : "–");
+            SetText(_m["Bitrate"], live && st.BitrateKbps > 0 ? st.BitrateKbps.ToString("0", CultureInfo.InvariantCulture) + " kbps" : "–");
+            SetText(_m["Tốc độ"], live && st.Speed > 0 ? st.Speed.ToString("0.00", CultureInfo.InvariantCulture) + "x" : "–");
+            var spColor = live && st.Speed > 0 && st.Speed < 0.95 ? Theme.Danger : Theme.Text;
+            if (_m["Tốc độ"].ForeColor != spColor) _m["Tốc độ"].ForeColor = spColor;
+            SetText(_m["Đã phát"], live && since != null ? ProcessUtil.FormatUptime(DateTime.UtcNow - since.Value) : "–");
 
             string l1;
-            if (live && !string.IsNullOrEmpty(st.CurrentFile)) l1 = "▶ " + st.CurrentFile + (string.IsNullOrEmpty(st.NextFile) ? "" : "  →  " + st.NextFile);
-            else if (info.State == StreamStates.Lost) l1 = "Engine không phản hồi; Tự phục hồi sẽ bật lại (nếu đã bật).";
-            else l1 = Cfg.Videos.Count + " video · " + (Cfg.Videos.Count <= 1 ? "lặp liên tục" : Cfg.ShuffleActive ? "xáo ngẫu nhiên" : "phát hết lượt rồi lặp lại");
-            _line1.Text = l1;
+            if (live && !string.IsNullOrEmpty(st.CurrentFile))
+                l1 = "▶ " + st.CurrentFile + (string.IsNullOrEmpty(st.NextFile) ? "" : "  →  " + st.NextFile);
+            else if (info.State == StreamStates.Lost)
+                l1 = "Engine không phản hồi; Tự phục hồi sẽ bật lại (nếu đã bật).";
+            else
+                l1 = Cfg.Videos.Count + " video · " + (Cfg.Videos.Count <= 1 ? "lặp liên tục" : Cfg.ShuffleActive ? "xáo ngẫu nhiên" : "phát hết lượt rồi lặp lại");
+            SetText(_line1, l1);
             UiKit.Hint(_line1, l1);
 
             var err = st != null && alive && Cfg.RunMode != RunModes.Stopped ? (st.LastError ?? "") : "";
-            if (string.IsNullOrEmpty(err) && Cfg.ActiveVideos().Any(v => v.Critical)) err = "Có video RTMP không nhận: xem Chi tiết → Video.";
-            if (!string.IsNullOrEmpty(err)) { _line2.Text = err; _line2.ForeColor = Theme.Danger; }
+            if (string.IsNullOrEmpty(err) && Cfg.ActiveVideos().Any(v => v.Critical))
+                err = "Có video RTMP không nhận: xem Chi tiết → Video.";
+            if (!string.IsNullOrEmpty(err))
+            {
+                SetText(_line2, err);
+                if (_line2.ForeColor != Theme.Danger) _line2.ForeColor = Theme.Danger;
+            }
             else
             {
-                _line2.ForeColor = Theme.SubText;
+                if (_line2.ForeColor != Theme.SubText) _line2.ForeColor = Theme.SubText;
                 var parts = new List<string>();
                 if (sched.Length > 0) parts.Add(sched);
                 if (st != null && alive && st.RestartCount > 0) parts.Add("kết nối lại " + st.RestartCount + " lần");
-                _line2.Text = string.Join(" · ", parts.ToArray());
+                SetText(_line2, string.Join(" · ", parts.ToArray()));
             }
             UiKit.Hint(_line2, _line2.Text);
 
             bool running = Cfg.RunMode != RunModes.Stopped;
-            // Luồng Lên lịch đang chờ giờ bắt đầu: nút đổi thành "Chạy ngay".
-            _runNowMode = running && !_stopping && Cfg.Schedule.IsScheduled && Cfg.Schedule.StartAt != null && DateTime.Now < Cfg.Schedule.StartAt.Value;
-            _start.Text = _runNowMode ? "Chạy ngay" : "Bắt đầu";
-            UiKit.Hint(_start, _runNowMode ? "Phát ngay bây giờ, không chờ tới giờ bắt đầu. Giờ dừng (nếu có) giữ nguyên." : "Bắt đầu theo lịch đã đặt: Chạy ngay hoặc chờ tới giờ bắt đầu.");
-            _start.Enabled = _runNowMode || (!running && !_stopping && !alive);
+            _runNowMode = running && !_stopping && Cfg.Schedule.IsScheduled && Cfg.Schedule.StartAt != null && VnClock.Now < Cfg.Schedule.StartAt.Value;
+            SetText(_start, _runNowMode ? "Chạy ngay" : "Bắt đầu");
+            UiKit.Hint(_start, _runNowMode
+                ? "Phát ngay bây giờ, không chờ tới giờ bắt đầu. Giờ dừng (nếu có) giữ nguyên."
+                : "Bắt đầu theo lịch đã đặt: Chạy ngay hoặc chờ tới giờ bắt đầu.");
+            _start.Enabled = !_normalizing && (_runNowMode || (!running && !_stopping && !alive));
             _stop.Enabled = (running || alive) && !_stopping;
             if (_detailsForm != null && _detailsForm.Visible) _detailsForm.RefreshStatus(alive);
         }
 
+        internal void SetNormalizing(bool busy)
+        {
+            _normalizing = busy;
+            if (!IsDisposed && IsHandleCreated)
+                _start.Enabled = !busy && (_runNowMode || (Cfg.RunMode == RunModes.Stopped && !_stopping && !ProcessUtil.IsEngineRunning(P)));
+        }
+
+        static void SetText(Control c, string text)
+        {
+            if (c.Text != text) c.Text = text;
+        }
+
         // ======================= Bắt đầu / Dừng =======================
 
-        /// <summary>Lưu config; giữ nguyên các cài đặt dùng chung mà Cài đặt chung có thể vừa đổi.</summary>
-        internal void SaveConfig()
+        internal void SaveConfig(bool preserveRunModeFromDisk = true)
         {
             var disk = StreamConfig.Load(P);
             if (disk != null)
@@ -308,8 +377,10 @@ namespace LiveTool.View
                 Cfg.StallTimeoutSec = disk.StallTimeoutSec;
                 Cfg.BackoffMaxSec = disk.BackoffMaxSec;
                 Cfg.StableResetMin = disk.StableResetMin;
+                if (preserveRunModeFromDisk) Cfg.RunMode = disk.RunMode;
             }
             Cfg.Save(P);
+            _cfgStamp = File.GetLastWriteTimeUtc(P.ConfigFile);
         }
 
         internal IWin32Window DialogOwner { get { return Form.ActiveForm ?? (IWin32Window)this; } }
@@ -317,17 +388,16 @@ namespace LiveTool.View
         internal string ReadinessProblem()
         {
             var key = Cfg.GetStreamKey();
-            if (key == null) return "Không giải mã được stream key (thư mục copy từ máy khác?). Nhập lại ở Chi tiết → Stream key.";
+            if (key == null) return "Không giải mã được stream key (thư mục copy từ máy khác hoặc khác tài khoản?). Nhập lại ở Chi tiết → Stream key.";
             if (key.Length == 0) return "Chưa có stream key. Nhập ở Chi tiết → Stream key.";
             if (Cfg.Videos.Count == 0) return "Chưa có video. Thêm ở Chi tiết → Video.";
             foreach (var v in Cfg.ActiveVideos())
                 if (!File.Exists(P.VideoPath(v.File))) return "Thiếu file video \"" + v.File + "\".";
-            var errors = Cfg.Schedule.Validate(DateTime.Now);
+            var errors = Cfg.Schedule.Validate(VnClock.Now);
             if (errors.Count > 0) return "Lịch phát chưa hợp lệ: " + errors[0] + " Sửa ở Chi tiết → Lịch phát.";
             return null;
         }
 
-        /// <summary>Chỉ hỏi khi có video chắc chắn không phát được (định dạng RTMP không nhận). Lưu ý khác chỉ hiển thị.</summary>
         internal bool ConfirmBadVideos()
         {
             var bad = Cfg.ActiveVideos().Where(v => v.Critical).ToList();
@@ -337,40 +407,48 @@ namespace LiveTool.View
                 "Nên bấm Chuẩn hoá ở Chi tiết → Video trước.", "Vẫn bắt đầu", false);
         }
 
-        bool _runNowMode;
-
         void RunNow()
         {
             var name = string.IsNullOrEmpty(Cfg.Name) ? P.Name : Cfg.Name;
             var at = Cfg.Schedule.StartAt;
+            var nowVn = VnClock.Now;
             if (!FluentDialog.Confirm(DialogOwner, "Chạy \"" + name + "\" ngay bây giờ?",
-                "Luồng phát ngay thay vì chờ tới " + (at == null ? "giờ bắt đầu" : ScheduleConfig.FormatWhen(at.Value, DateTime.Now)) + ".",
-                Cfg.Schedule.StopAt == null ? "Không có giờ dừng: phát liên tục." : "Giờ dừng giữ nguyên: " + ScheduleConfig.FormatWhen(Cfg.Schedule.StopAt.Value, DateTime.Now) + ".",
+                "Luồng phát ngay thay vì chờ tới " + (at == null ? "giờ bắt đầu" : ScheduleConfig.FormatWhen(at.Value, nowVn)) + " (UTC+7).",
+                Cfg.Schedule.StopAt == null ? "Không có giờ dừng: phát liên tục." : "Giờ dừng giữ nguyên: " + ScheduleConfig.FormatWhen(Cfg.Schedule.StopAt.Value, nowVn) + ".",
                 "Chạy ngay", false)) return;
             var problem = ReadinessProblem();
             if (problem != null) { FluentDialog.Error(DialogOwner, "Chưa thể chạy", problem); return; }
             Cfg.Schedule.Kind = ScheduleConfig.KindAlways;
             Cfg.Schedule.OnceStart = "";
             Cfg.RunMode = Cfg.Schedule.RunModeWhenStarted;
-            SaveConfig();
+            SaveConfig(false);
             EnsureEngine();
-            RefreshStatus();
+            RefreshImmediate();
         }
 
         void StartStream()
         {
+            if (_normalizing) { FluentDialog.Info(DialogOwner, "Đang chuẩn hoá video", "Hãy đợi quá trình chuẩn hoá hoàn tất trước khi bắt đầu phát."); return; }
             if (_runNowMode) { RunNow(); return; }
             var problem = ReadinessProblem();
             if (problem != null) { FluentDialog.Error(DialogOwner, "Chưa thể bắt đầu", problem); return; }
             if (!ConfirmBadVideos()) return;
             Cfg.RunMode = Cfg.Schedule.RunModeWhenStarted;
-            SaveConfig();
+            SaveConfig(false);
             EnsureEngine();
-            RefreshStatus();
+            RefreshImmediate();
         }
 
         internal void EnsureEngine()
         {
+            if (ServiceManager.IsRunning(P.DataDir) && InstanceLock.SignalWatchdogWake(P.DataDir))
+            {
+                for (int i = 0; i < 40; i++)
+                {
+                    if (ProcessUtil.IsEngineRunning(P)) return;
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
             string err;
             if (!ProcessUtil.StartEngine(P, out err)) FluentDialog.Error(DialogOwner, "Không khởi động được luồng", err);
         }
@@ -382,37 +460,67 @@ namespace LiveTool.View
                 closing ? "Dừng luồng \"" + name + "\" và đóng?" : "Dừng luồng \"" + name + "\"?",
                 "Luồng ngắt kết nối hoàn toàn và không tự bật lại." + (Cfg.Schedule.IsScheduled ? " Lịch bắt đầu cũng bị huỷ." : ""),
                 closing ? "Muốn ẩn cửa sổ mà vẫn phát: bấm thu nhỏ (–), cửa sổ xuống khay." : null,
-                closing ? "Dừng và đóng" : "Dừng luồng", true);
+                closing ? "Dừng luồng và đóng" : "Dừng luồng", true);
         }
 
         void StopStream()
         {
             Cfg.RunMode = RunModes.Stopped;
-            SaveConfig();
+            SaveConfig(false);
             _stopping = ProcessUtil.IsEngineRunning(P);
-            RefreshStatus();
+            RefreshImmediate();
         }
 
-        /// <summary>Chờ engine thoát hẳn (ffmpeg đóng kết nối bằng 'q'); quá lâu thì buộc dừng.</summary>
+        /// <summary>Chờ engine thoát hẳn (tính bằng đồng hồ đơn điệu); quá hạn thì buộc dừng cả EnginePid và FfmpegPid.</summary>
         void WaitEngineExit()
         {
             bool cancelled;
             ProgressDialog.Run(this, "Đang ngắt kết nối", (dlg, ct) =>
             {
                 dlg.Report("Đang dừng ffmpeg và đóng kết nối...", -1);
-                var until = DateTime.UtcNow.AddSeconds(15);
-                while (ProcessUtil.IsEngineRunning(P) && DateTime.UtcNow < until && !ct.IsCancellationRequested) System.Threading.Thread.Sleep(250);
+                long deadlineMono = VnClock.MonoMs + 15000;
+                while (ProcessUtil.IsEngineRunning(P) && VnClock.MonoMs < deadlineMono && !ct.IsCancellationRequested)
+                    System.Threading.Thread.Sleep(250);
+
                 if (ProcessUtil.IsEngineRunning(P))
                 {
-                    // Buộc dừng engine: Job Object kéo ffmpeg chết theo.
-                    var st = JsonFile.Read<StreamStatus>(P.StatusFile);
+                    var st = JsonFile.Read(P.StatusFile, StreamStatus.FromDict);
                     if (st != null && st.EnginePid > 0)
-                        try { var pr = Process.GetProcessById(st.EnginePid); if (pr.MainModule.FileName.StartsWith(P.EngineExe, StringComparison.OrdinalIgnoreCase)) pr.Kill(); } catch { }
+                    {
+                        ProcessUtil.KillProcessIfMatch(st.EnginePid, 0, Path.GetFileNameWithoutExtension(StreamPaths.EngineExeName));
+                    }
+                    if (st != null && st.FfmpegPid > 0)
+                    {
+                        ProcessUtil.KillProcessIfMatch(st.FfmpegPid, st.FfmpegStartTicks, "ffmpeg");
+                    }
+                    // Dự phòng thêm từ file state\ffmpeg.pid trên Win 7 nếu Job Object không dùng được.
+                    try
+                    {
+                        if (File.Exists(P.FfmpegPidFile))
+                        {
+                            var parts = File.ReadAllText(P.FfmpegPidFile).Trim().Split(';');
+                            int fpid; long fticks;
+                            if (parts.Length == 2 && int.TryParse(parts[0], out fpid) && long.TryParse(parts[1], out fticks))
+                                ProcessUtil.KillProcessIfMatch(fpid, fticks, "ffmpeg");
+                        }
+                    }
+                    catch { }
+
+                    // Nếu luồng đang chạy trong Session 0 (Windows Service), nhờ Service dừng hộ khi UI thiếu quyền.
+                    if (ProcessUtil.IsEngineRunning(P) && ServiceManager.IsRunning(P.DataDir))
+                    {
+                        try { JsonFile.WriteTextAtomic(P.ForceStopFile, "stop", false); } catch { }
+                        if (InstanceLock.SignalWatchdogWake(P.DataDir))
+                        {
+                            long svcDeadline = VnClock.MonoMs + 5000;
+                            while (ProcessUtil.IsEngineRunning(P) && VnClock.MonoMs < svcDeadline && !ct.IsCancellationRequested)
+                                System.Threading.Thread.Sleep(150);
+                        }
+                    }
                 }
             }, out cancelled);
         }
 
-        /// <summary>Hỏi có áp dụng ngay thay đổi (khởi động lại ffmpeg) khi luồng đang chạy không.</summary>
         internal void AskApplyNow()
         {
             if (Cfg.RunMode == RunModes.Stopped || !ProcessUtil.IsEngineRunning(P)) return;
@@ -423,12 +531,12 @@ namespace LiveTool.View
 
         internal void RequestRestart()
         {
-            try { Directory.CreateDirectory(P.StateDir); File.WriteAllText(P.CommandFile, "restart"); } catch { }
+            try { JsonFile.WriteTextAtomic(P.CommandFile, "restart"); } catch { }
         }
 
         // ======================= Chi tiết =======================
 
-        void OpenDetails(int page)
+        public void OpenDetails(int page)
         {
             if (_detailsForm == null || _detailsForm.IsDisposed)
             {
@@ -442,14 +550,14 @@ namespace LiveTool.View
 
         internal static void OpenFolder(string dir)
         {
-            try { Directory.CreateDirectory(dir); Process.Start("explorer.exe", ProcessUtil.Quote(dir)); } catch { }
+            try { Directory.CreateDirectory(dir); using (Process.Start("explorer.exe", ProcessUtil.Quote(dir))) { } } catch { }
         }
 
         // ======================= Đóng cửa sổ =======================
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (!_closeConfirmed && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
+            if (!ForceCloseWithoutStopping && !_closeConfirmed && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
             {
                 bool active = Cfg.RunMode != RunModes.Stopped || ProcessUtil.IsEngineRunning(P);
                 if (active)
@@ -463,14 +571,17 @@ namespace LiveTool.View
             base.OnFormClosing(e);
         }
 
-        protected override void OnFormClosed(FormClosedEventArgs e)
+        protected override void Dispose(bool disposing)
         {
-            _timer.Stop();
-            _tray.Visible = false;
-            _tray.Dispose();
-            if (_trayIcon != null) _trayIcon.Dispose();
-            try { if (_showWait != null) _showWait.Unregister(null); _showSignal.Dispose(); } catch { }
-            base.OnFormClosed(e);
+            if (disposing)
+            {
+                if (_detailsForm != null && !_detailsForm.IsDisposed) { _detailsForm.Dispose(); _detailsForm = null; }
+                if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+                if (_trayMenu != null) _trayMenu.Dispose();
+                if (_trayIcon != null) { _trayIcon.Dispose(); _trayIcon = null; }
+                if (_baseIcon != null) { _baseIcon.Dispose(); _baseIcon = null; }
+            }
+            base.Dispose(disposing);
         }
     }
 }

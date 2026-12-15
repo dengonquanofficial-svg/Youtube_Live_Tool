@@ -10,37 +10,82 @@ using LiveTool.Core;
 namespace LiveTool.Engine
 {
     /// <summary>
-    /// Vòng lặp chính của một luồng. Mỗi giây: đọc config (nếu đổi), đọc lệnh, áp lịch,
-    /// giám sát ffmpeg; mỗi 2 giây ghi state\status.json. Không có timer nào khác.
+    /// Vòng lặp chính của một luồng. Dùng đồng hồ đơn điệu VnClock.MonoMs cho mọi timeout/backoff/status,
+    /// đồng hồ Việt Nam VnClock.Now (UTC+7) cho lịch phát, và giám sát RAM ffmpeg vượt ngưỡng 500 MB.
     /// </summary>
     sealed class Engine
     {
         static readonly int[] BackoffSteps = { 2, 5, 10, 30, 60 };
-        const int ConnectGraceSec = 20;   // thời gian chờ thêm cho lần kết nối đầu tiên
-        const int ErrorAfterMin = 30;     // lỗi liên tục quá 30 phút thì báo trạng thái Lỗi
+        const int ConnectGraceSec = 20;
+        const int ErrorAfterMin = 30;
+        const long DefaultMaxFfmpegRamBytes = 500L * 1024 * 1024;
+        const long RamCheckIntervalMs = 30000;
+        const long DefaultFlvRefreshSec = 14L * 24 * 3600; // 14 ngày: tránh tràn mốc thời gian FLV 32-bit ở ngày 24.85.
 
         readonly StreamPaths _p;
         readonly RotatingLog _log;
         readonly StreamStatus _st = new StreamStatus();
+        readonly long _maxFfmpegRamBytes;
+        readonly long _maxSessionSec;
+        readonly long _maxSessionMs;
         StreamConfig _cfg;
         DateTime _cfgStamp = DateTime.MinValue;
+        long _cfgLength = -1;
         FfmpegRunner _ff;
+        PipeReaderWorker _outWorker;
+        PipeReaderWorker _errWorker;
         KillOnCloseJob _job;
-        DateTime _nextRetryUtc = DateTime.MinValue;
+        int _ffDisposeCount;
+        long _nextRetryMs;
         int _backoffIdx;
-        DateTime? _firstFailureUtc;
-        DateTime _lastStatusWrite = DateTime.MinValue;
-        DateTime _missingConfigSince = DateTime.MinValue;
-        string _activeSignature = "";
+        int _consecutiveFails;
+        bool _useBackupServer;
+        long _firstFailureMs = -1;
+        long _lastStatusWriteMs = -100000;
+        long _missingConfigSinceMs = -1;
+        long _nextRamCheckMs;
+        List<VideoItem> _sequence = new List<VideoItem>();
+        static readonly Random Rng = new Random();
 
         public Engine(StreamPaths p, RotatingLog log)
         {
             _p = p;
             _log = log;
+            _maxFfmpegRamBytes = ResolveMaxRamBytes();
+            _maxSessionSec = ResolveFlvRefreshSec();
+            _maxSessionMs = _maxSessionSec * 1000L;
+        }
+
+        static long ResolveFlvRefreshSec()
+        {
+            try
+            {
+                var env = Environment.GetEnvironmentVariable("LIVETOOL_FLV_REFRESH_SEC");
+                long sec;
+                if (!string.IsNullOrEmpty(env) && long.TryParse(env, out sec) && sec >= 2)
+                    return sec;
+            }
+            catch { }
+            return DefaultFlvRefreshSec;
+        }
+
+        static long ResolveMaxRamBytes()
+        {
+            try
+            {
+                var env = Environment.GetEnvironmentVariable("LIVETOOL_MAX_FFMPEG_MB");
+                long mb;
+                if (!string.IsNullOrEmpty(env) && long.TryParse(env, out mb) && mb > 0)
+                    return mb * 1024L * 1024L;
+            }
+            catch { }
+            return DefaultMaxFfmpegRamBytes;
         }
 
         public void Run()
         {
+            _outWorker = new PipeReaderWorker();
+            _errWorker = new PipeReaderWorker();
             _job = new KillOnCloseJob();
             if (!_job.IsValid) _log.Warn("Không tạo được Job Object.");
             KillOrphanFfmpeg();
@@ -50,14 +95,14 @@ namespace LiveTool.Engine
 
             try
             {
-                var nextLogPrune = DateTime.MinValue;
+                long nextLogPruneMs = 0;
                 while (true)
                 {
-                    if (DateTime.UtcNow >= nextLogPrune)
+                    long nowMono = VnClock.MonoMs;
+                    if (nowMono >= nextLogPruneMs)
                     {
-                        // Giới hạn log theo Cài đặt chung (đọc lại mỗi 10 phút): chạy nhiều tháng không tràn ổ.
-                        nextLogPrune = DateTime.UtcNow.AddMinutes(10);
-                        try { RootSettings.Load(_p.RootDir).ApplyLogLimits(_log); _log.Prune(); } catch { }
+                        nextLogPruneMs = nowMono + 10L * 60 * 1000;
+                        try { RootSettings.Load(_p.DataDir).ApplyLogLimits(_log); _log.Prune(); } catch { }
                     }
                     if (!Tick()) break;
                     Thread.Sleep(1000);
@@ -74,6 +119,8 @@ namespace LiveTool.Engine
             finally
             {
                 StopFfmpeg("Engine thoát");
+                if (_outWorker != null) _outWorker.Dispose();
+                if (_errWorker != null) _errWorker.Dispose();
                 _job.Dispose();
                 _log.Info("Engine đã thoát.");
             }
@@ -82,55 +129,57 @@ namespace LiveTool.Engine
         /// <summary>Trả về false khi engine nên thoát.</summary>
         bool Tick()
         {
-            var now = DateTime.Now;
-            var nowUtc = DateTime.UtcNow;
+            var nowVn = VnClock.Now;
+            long nowMono = VnClock.MonoMs;
 
             if (!ReloadConfig())
             {
-                // Không có config (ví dụ thư mục đang bị xoá): chờ tối đa 30 giây rồi thoát.
-                if (_missingConfigSince == DateTime.MinValue) _missingConfigSince = nowUtc;
-                if ((nowUtc - _missingConfigSince).TotalSeconds > 30)
+                if (_missingConfigSinceMs < 0) _missingConfigSinceMs = nowMono;
+                if (nowMono - _missingConfigSinceMs > 30000)
                 {
                     _log.Warn("Không đọc được config.json quá 30 giây, engine thoát.");
                     return false;
                 }
                 return true;
             }
-            _missingConfigSince = DateTime.MinValue;
+            _missingConfigSinceMs = -1;
             _st.RunMode = _cfg.RunMode;
 
             if (_cfg.RunMode == RunModes.Stopped)
             {
                 StopFfmpeg("Người dùng dừng luồng");
+                // Kiểm tra lại đĩa phòng trường hợp vừa có yêu cầu Bắt đầu lại trong lúc ffmpeg đang đóng kết nối (race Dừng → Bắt đầu).
+                if (TryResumeIfRestartedOnDisk(nowVn)) return true;
                 SetState(StreamStates.Stopped, "Đã dừng");
                 _st.ScheduleText = "";
+                _st.EnginePid = 0;
                 WriteStatus(true);
                 return false;
             }
 
-            // Đã tới giờ dừng: dừng hẳn luồng (ghi chế độ Đã dừng để không tự bật lại).
-            if (_cfg.Schedule.IsFinished(now))
+            if (_cfg.Schedule.IsFinished(nowVn))
             {
                 _log.Info("Đã tới giờ dừng (" + _cfg.Schedule.OnceEnd + "), dừng luồng.");
                 try
                 {
                     var fresh = StreamConfig.Load(_p);
-                    if (fresh != null && fresh.Schedule.IsFinished(now)) { fresh.RunMode = RunModes.Stopped; fresh.Save(_p); }
+                    if (fresh != null && fresh.Schedule.IsFinished(nowVn)) { fresh.RunMode = RunModes.Stopped; fresh.Save(_p); }
                 }
                 catch (Exception ex) { _log.Warn("Không ghi được config.json: " + ex.Message); }
                 StopFfmpeg("Tới giờ dừng");
+                if (TryResumeIfRestartedOnDisk(nowVn)) return true;
                 SetState(StreamStates.Stopped, "Đã dừng (tới giờ dừng)");
                 _st.ScheduleText = "";
                 _st.RunMode = RunModes.Stopped;
+                _st.EnginePid = 0;
                 WriteStatus(true);
                 return false;
             }
 
             HandleCommand();
 
-            // Trong khoảng phát thì luôn phát (video lặp liên tục); trước giờ bắt đầu thì chờ.
-            bool active = _cfg.Schedule.IsActive(now);
-            UpdateScheduleText(now, active);
+            bool active = _cfg.Schedule.IsActive(nowVn);
+            UpdateScheduleText(nowVn, active);
 
             if (!active)
             {
@@ -145,47 +194,76 @@ namespace LiveTool.Engine
 
                 if (_ff != null)
                 {
-                    var stallSec = _cfg.StallTimeoutSec + (_ff.FirstAdvanceUtc == null ? ConnectGraceSec : 0);
-                    if ((nowUtc - _ff.LastAdvanceUtc).TotalSeconds > stallSec)
+                    var snap = _ff.GetSnapshot();
+                    var stallSec = _cfg.StallTimeoutSec + (!snap.HasFirstAdvance ? ConnectGraceSec : 0);
+                    if (nowMono - snap.LastAdvanceMonoMs > stallSec * 1000L)
                     {
-                        var why = _ff.FirstAdvanceUtc == null
+                        var why = !snap.HasFirstAdvance
                             ? "Không kết nối được trong " + stallSec + " giây"
                             : "Luồng bị treo (không có dữ liệu mới trong " + stallSec + " giây)";
                         _log.Warn(why + ", khởi động lại ffmpeg.");
                         _ff.Kill();
                         OnFfmpegExited(why);
                     }
+                    else if (snap.HasFirstAdvance && ((nowMono - snap.FirstAdvanceMonoMs) >= _maxSessionMs || snap.OutTimeSec >= _maxSessionSec))
+                    {
+                        _log.Info("Làm mới phiên ffmpeg định kỳ để tránh tràn mốc thời gian FLV 32-bit.");
+                        StopFfmpeg("Làm mới phiên FLV định kỳ", preserveLiveSince: true);
+                        ResetBackoff();
+                        _nextRetryMs = 0;
+                    }
+                    else if (nowMono >= _nextRamCheckMs)
+                    {
+                        _nextRamCheckMs = nowMono + RamCheckIntervalMs;
+                        long privBytes = _ff.GetPrivateMemoryBytes();
+                        if (privBytes > _maxFfmpegRamBytes)
+                        {
+                            _log.Warn("RAM ffmpeg vượt ngưỡng (" + ProcessUtil.FormatSize(privBytes) + " > " + ProcessUtil.FormatSize(_maxFfmpegRamBytes) + "), tự khởi động lại sạch.");
+                            StopFfmpeg("RAM ffmpeg vượt ngưỡng 500 MB");
+                            ResetBackoff();
+                            _nextRetryMs = 0;
+                        }
+                    }
                 }
 
-                if (_ff == null && nowUtc >= _nextRetryUtc) TryStartFfmpeg();
+                if (_ff == null && nowMono >= _nextRetryMs) TryStartFfmpeg();
 
                 if (_ff != null)
                 {
-                    // Chạy ổn định đủ lâu → reset backoff.
-                    if (_ff.FirstAdvanceUtc != null && (nowUtc - _ff.FirstAdvanceUtc.Value).TotalMinutes >= _cfg.StableResetMin)
+                    var snap = _ff.GetSnapshot();
+                    if (snap.HasFirstAdvance && (nowMono - snap.FirstAdvanceMonoMs) >= _cfg.StableResetMin * 60000L)
+                    {
                         ResetBackoff();
+                        _consecutiveFails = 0;
+                    }
 
-                    if (_ff.FirstAdvanceUtc != null && (nowUtc - _ff.LastAdvanceUtc).TotalSeconds < 6)
+                    if (snap.HasFirstAdvance && (nowMono - snap.LastAdvanceMonoMs) < 6000)
                     {
                         SetState(StreamStates.Live, "Đang phát");
-                        // Đã phát lại ổn định 30 giây: lỗi cũ không còn đúng, xoá khỏi trạng thái (vẫn còn trong log).
-                        if (!string.IsNullOrEmpty(_st.LastError) && (nowUtc - _ff.FirstAdvanceUtc.Value).TotalSeconds >= 30) _st.LastError = "";
-                        if (string.IsNullOrEmpty(_st.LiveSinceUtc)) _st.LiveSinceUtc = StreamStatus.Iso(_ff.FirstAdvanceUtc.Value);
+                        if (!string.IsNullOrEmpty(_st.LastError) && (nowMono - snap.FirstAdvanceMonoMs) >= 30000)
+                            _st.LastError = "";
+                        if (string.IsNullOrEmpty(_st.LiveSinceUtc))
+                            _st.LiveSinceUtc = StreamStatus.Iso(snap.FirstAdvanceUtc);
                     }
-                    else if (_ff.FirstAdvanceUtc == null)
+                    else if (!snap.HasFirstAdvance)
+                    {
                         SetState(StreamStates.Preparing, "Đang kết nối tới máy chủ...");
+                    }
+
                     _st.RetryInSec = 0;
                     _st.FfmpegPid = _ff.Pid;
-                    _st.BitrateKbps = _ff.BitrateKbps;
-                    _st.Speed = _ff.Speed;
-                    _st.Fps = _ff.Fps;
-                    _st.OutTimeSec = _ff.OutTimeSec;
+                    _st.FfmpegStartTicks = _ff.StartTimeUtcTicks;
+                    _st.BitrateKbps = snap.BitrateKbps;
+                    _st.Speed = snap.Speed;
+                    _st.Fps = snap.Fps;
+                    _st.OutTimeSec = snap.OutTimeSec;
                     UpdateCurrentFile();
                 }
                 else
                 {
-                    _st.RetryInSec = Math.Max(0, (int)Math.Ceiling((_nextRetryUtc - nowUtc).TotalSeconds));
-                    bool longFailure = _firstFailureUtc != null && (nowUtc - _firstFailureUtc.Value).TotalMinutes >= ErrorAfterMin;
+                    long remMs = Math.Max(0, _nextRetryMs - nowMono);
+                    _st.RetryInSec = remMs > 0 ? (int)Math.Ceiling(remMs / 1000.0) : 0;
+                    bool longFailure = _firstFailureMs >= 0 && (nowMono - _firstFailureMs) >= ErrorAfterMin * 60000L;
                     if (_st.State != StreamStates.Error || longFailure)
                     {
                         if (longFailure) SetState(StreamStates.Error, "Lỗi liên tục hơn " + ErrorAfterMin + " phút, vẫn đang thử lại");
@@ -200,32 +278,60 @@ namespace LiveTool.Engine
                 _st.Speed = 0;
                 _st.Fps = 0;
                 _st.FfmpegPid = 0;
+                _st.FfmpegStartTicks = 0;
                 _st.LiveSinceUtc = "";
             }
             WriteStatus(false);
             return true;
         }
 
-        // ----------------------------------------------------------------
-
-        bool ReloadConfig()
+        bool TryResumeIfRestartedOnDisk(DateTimeOffset nowVn)
         {
             try
             {
-                var stamp = File.GetLastWriteTimeUtc(_p.ConfigFile);
-                if (!File.Exists(_p.ConfigFile)) return false;
-                if (_cfg != null && stamp == _cfgStamp) return true;
+                var fresh = StreamConfig.Load(_p);
+                if (fresh != null && fresh.RunMode != RunModes.Stopped && !fresh.Schedule.IsFinished(nowVn))
+                {
+                    _log.Info("Phát hiện yêu cầu chạy lại trong khi đang dừng, giữ engine tiếp tục chạy.");
+                    _cfg = fresh;
+                    _cfgStamp = File.GetLastWriteTimeUtc(_p.ConfigFile);
+                    _st.RunMode = _cfg.RunMode;
+                    ResetBackoff();
+                    _nextRetryMs = 0;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        bool ReloadConfig(bool force = false)
+        {
+            try
+            {
+                var fi = new FileInfo(_p.ConfigFile);
+                if (!fi.Exists) return false;
+                var stamp = fi.LastWriteTimeUtc;
+                long len = fi.Length;
+                if (!force && _cfg != null && stamp == _cfgStamp && len == _cfgLength) return true;
                 var c = StreamConfig.Load(_p);
                 if (c == null) return _cfg != null;
                 bool first = _cfg == null;
-                if (c.MigrateStreamKey())
+                if (_cfg != null && !string.Equals(_cfg.Server, c.Server, StringComparison.OrdinalIgnoreCase))
                 {
-                    // Luồng tạo bằng bản cũ: chuyển stream key sang chìa mã hoá riêng của luồng.
-                    try { c.Save(_p); stamp = File.GetLastWriteTimeUtc(_p.ConfigFile); _log.Info("Đã chuyển stream key sang mã hoá riêng của luồng."); }
+                    _useBackupServer = false;
+                    _consecutiveFails = 0;
+                }
+                bool machineScope = false;
+                try { machineScope = RootSettings.Load(_p.DataDir).UseServiceMode; } catch { }
+                if (c.MigrateStreamKey(machineScope))
+                {
+                    try { c.Save(_p); fi.Refresh(); stamp = fi.LastWriteTimeUtc; len = fi.Length; _log.Info("Đã chuyển stream key sang định dạng bảo mật hiện tại."); }
                     catch (Exception mex) { _log.Warn("Chưa chuyển được mã hoá key: " + mex.Message); }
                 }
                 _cfg = c;
                 _cfgStamp = stamp;
+                _cfgLength = len;
                 var key = _cfg.GetStreamKey();
                 if (!string.IsNullOrEmpty(key)) _log.AddSecret(key);
                 if (first) _log.Info("Đọc cấu hình: chế độ " + _cfg.RunMode + ", " + _cfg.Videos.Count + " video" + (_cfg.ShuffleActive ? ", xáo ngẫu nhiên" : "") + ".");
@@ -244,14 +350,27 @@ namespace LiveTool.Engine
             try
             {
                 if (!File.Exists(_p.CommandFile)) return;
-                var cmd = File.ReadAllText(_p.CommandFile).Trim().ToLowerInvariant();
-                File.Delete(_p.CommandFile);
+                string cmd = null;
+                for (int i = 0; i < 4; i++)
+                {
+                    try
+                    {
+                        using (var fs = new FileStream(_p.CommandFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var sr = new StreamReader(fs, Encoding.UTF8))
+                            cmd = sr.ReadToEnd().Trim().ToLowerInvariant();
+                        break;
+                    }
+                    catch (IOException) { Thread.Sleep(30); }
+                }
+                if (cmd == null) return;
+                try { File.Delete(_p.CommandFile); } catch { }
                 if (cmd == "restart")
                 {
                     _log.Info("Nhận lệnh áp dụng lại: khởi động lại ffmpeg.");
+                    ReloadConfig(true);
                     if (_ff != null) StopFfmpeg("Áp dụng cấu hình mới");
                     ResetBackoff();
-                    _nextRetryUtc = DateTime.MinValue;
+                    _nextRetryMs = 0;
                 }
             }
             catch (Exception ex)
@@ -262,62 +381,102 @@ namespace LiveTool.Engine
 
         void TryStartFfmpeg()
         {
+            string args;
             string problem;
-            var args = BuildArgs(out problem);
-            if (args == null)
+            try
             {
-                // Lỗi cấu hình: không spam, thử lại sau 30 giây (người dùng có thể sửa trong lúc đó).
-                if (_st.LastError != problem) _log.Error(problem);
-                _st.LastError = problem;
-                SetState(StreamStates.Error, problem);
-                _nextRetryUtc = DateTime.UtcNow.AddSeconds(30);
-                if (_firstFailureUtc == null) _firstFailureUtc = DateTime.UtcNow;
+                args = BuildArgs(out problem);
+            }
+            catch (Exception ex)
+            {
+                _log.Error("Lỗi chuẩn bị chạy ffmpeg: " + ex.Message);
+                SetTransientError("Lỗi chuẩn bị chạy ffmpeg: " + ex.Message, 10);
                 return;
             }
+
+            if (args == null)
+            {
+                if (_st.LastError != problem) _log.Error(problem);
+                SetTransientError(problem, 30);
+                return;
+            }
+
             var exe = _p.FfmpegExe;
             if (!File.Exists(exe))
             {
                 var msg = "Không tìm thấy ffmpeg.exe (" + exe + ")";
                 if (_st.LastError != msg) _log.Error(msg);
-                _st.LastError = msg;
-                SetState(StreamStates.Error, msg);
-                _nextRetryUtc = DateTime.UtcNow.AddSeconds(30);
+                SetTransientError(msg, 30);
                 return;
             }
+
             try
             {
                 _ff = new FfmpegRunner(_log);
-                _ff.Start(exe, args, _p.Dir, _job);
-                WritePidFile(_ff.Pid);
+                _ff.Start(exe, args, _p.Dir, _job, _outWorker, _errWorker);
+                _nextRamCheckMs = VnClock.MonoMs + RamCheckIntervalMs;
+                WritePidFile(_ff.Pid, _ff.StartTimeUtcTicks);
                 _log.Info("Bắt đầu ffmpeg (pid " + _ff.Pid + "): " + _log.Redact(args));
                 SetState(StreamStates.Preparing, "Đang kết nối tới máy chủ...");
             }
             catch (Exception ex)
             {
                 _log.Error("Không chạy được ffmpeg: " + ex.Message);
-                if (_ff != null) { _ff.Dispose(); _ff = null; }
+                DisposeFfmpegRunner();
                 OnFfmpegExited("Không chạy được ffmpeg: " + ex.Message);
             }
+        }
+
+        void SetTransientError(string msg, int retrySec)
+        {
+            _st.LastError = msg;
+            SetState(StreamStates.Error, msg);
+            long nowMono = VnClock.MonoMs;
+            _nextRetryMs = nowMono + retrySec * 1000L;
+            if (_firstFailureMs < 0) _firstFailureMs = nowMono;
+        }
+
+        public static string BackupServerFor(string server)
+        {
+            var s = (server ?? "").Trim().TrimEnd('/');
+            if (string.Equals(s, "rtmp://a.rtmp.youtube.com/live2", StringComparison.OrdinalIgnoreCase))
+                return "rtmp://b.rtmp.youtube.com/live2?backup=1";
+            if (string.Equals(s, "rtmps://a.rtmps.youtube.com/live2", StringComparison.OrdinalIgnoreCase))
+                return "rtmps://b.rtmps.youtube.com/live2?backup=1";
+            return null;
+        }
+
+        public static string FormatRtmpUrl(string server, string key)
+        {
+            var raw = (server ?? "").Trim();
+            int qIdx = raw.IndexOf('?');
+            if (qIdx >= 0)
+            {
+                var basePart = raw.Substring(0, qIdx).TrimEnd('/');
+                var query = raw.Substring(qIdx);
+                return basePart + "/" + key + query;
+            }
+            return raw.TrimEnd('/') + "/" + key;
         }
 
         string BuildArgs(out string problem)
         {
             problem = null;
             var key = _cfg.GetStreamKey();
-            if (key == null) { problem = "Không giải mã được stream key (có thể thư mục được copy từ máy khác). Hãy nhập lại key."; return null; }
+            if (key == null) { problem = "Không giải mã được stream key (khác tài khoản/máy hoặc cần bật Windows Service?). Hãy nhập lại key."; return null; }
             if (key.Length == 0) { problem = "Chưa nhập stream key."; return null; }
+            string extraErr;
+            if (!StreamConfig.ValidateExtraOutputArgs(_cfg.ExtraOutputArgs, out extraErr)) { problem = extraErr; return null; }
             var videos = _cfg.ActiveVideos();
             if (videos.Count == 0) { problem = "Chưa có video nào."; return null; }
             foreach (var v in videos)
                 if (!File.Exists(_p.VideoPath(v.File))) { problem = "Thiếu file video: " + v.File; return null; }
 
             var sb = new StringBuilder();
-            sb.Append("-hide_banner -nostats -loglevel warning -re -stream_loop -1 ");
-            string sig;
+            sb.Append("-hide_banner -nostats -loglevel warning -fflags +genpts -re -stream_loop -1 ");
             if (videos.Count == 1)
             {
                 sb.Append("-i ").Append(ProcessUtil.Quote(_p.VideoPath(videos[0].File)));
-                sig = "1|" + videos[0].File;
                 _sequence = videos;
             }
             else
@@ -328,39 +487,49 @@ namespace LiveTool.Engine
                     list.Append("file '").Append(_p.VideoPath(v.File).Replace("'", "'\\''")).Append("'\n");
                 JsonFile.WriteTextAtomic(_p.PlaylistFile, list.ToString());
                 sb.Append("-f concat -safe 0 -i ").Append(ProcessUtil.Quote(_p.PlaylistFile));
-                sig = "n|" + videos.Count + (_cfg.ShuffleActive ? "|shuffle" : "");
                 _sequence = seq;
             }
-            _activeSignature = sig;
-            sb.Append(" -map 0:v:0 -map 0:a:0? -c copy -f flv -flvflags no_duration_filesize -progress pipe:1");
+            sb.Append(" -map 0:V:0 -map 0:a:0? -c copy -avoid_negative_ts make_zero -map_metadata -1 -metadata creation_time=now -f flv -flvflags no_duration_filesize");
+            if (StreamConfig.IsDemoServer(_cfg.Server))
+            {
+                sb.Append(" -progress pipe:1");
+                if (!string.IsNullOrWhiteSpace(_cfg.ExtraOutputArgs)) sb.Append(' ').Append(_cfg.ExtraOutputArgs.Trim());
+                sb.Append(" -y NUL");
+                return sb.ToString();
+            }
+            sb.Append(" -rtmp_live live -tcp_nodelay 1 -rw_timeout 15000000 -progress pipe:1");
             if (!string.IsNullOrWhiteSpace(_cfg.ExtraOutputArgs)) sb.Append(' ').Append(_cfg.ExtraOutputArgs.Trim());
-            if (StreamConfig.IsDemoServer(_cfg.Server)) { sb.Append(" -y NUL"); return sb.ToString(); }
-            var url = _cfg.Server.Trim().TrimEnd('/') + "/" + key;
+            var effectiveServer = (_useBackupServer ? BackupServerFor(_cfg.Server) : null) ?? _cfg.Server;
+            var url = FormatRtmpUrl(effectiveServer, key);
             sb.Append(' ').Append(ProcessUtil.Quote(url));
             return sb.ToString();
         }
 
-        List<VideoItem> _sequence = new List<VideoItem>();
-        static readonly Random Rng = new Random();
-
         /// <summary>
-        /// Thứ tự phát của playlist. Không xáo: đúng thứ tự danh sách. Xáo: ghép nhiều vòng, mỗi vòng một thứ tự
-        /// ngẫu nhiên (đủ khoảng 1 ngày, tối đa 3000 mục), bài đầu vòng sau không trùng bài cuối vòng trước.
-        /// Cả chuỗi chạy trên một kết nối, hết chuỗi thì lặp lại (stream_loop).
+        /// Thứ tự phát của playlist. Xáo: ghép nhiều vòng (đủ ~1 ngày, tổng tối đa 3.000 mục),
+        /// bài đầu vòng sau không trùng bài cuối vòng trước.
         /// </summary>
-        static List<VideoItem> BuildSequence(List<VideoItem> videos, bool shuffle)
+        public static List<VideoItem> BuildSequence(List<VideoItem> videos, bool shuffle)
         {
-            if (!shuffle) return new List<VideoItem>(videos);
+            if (!shuffle || videos == null || videos.Count == 0) return new List<VideoItem>(videos ?? new List<VideoItem>());
             double total = 0;
             foreach (var v in videos) total += Math.Max(1, v.DurationSec);
+            int maxRounds = Math.Max(1, 3000 / videos.Count);
             int rounds = (int)Math.Ceiling(86400 / Math.Max(1, total));
-            rounds = Math.Max(10, Math.Min(rounds, Math.Max(1, 3000 / videos.Count)));
-            var seq = new List<VideoItem>();
+            rounds = Math.Min(Math.Max(10, rounds), maxRounds);
+            var seq = new List<VideoItem>(rounds * videos.Count);
             for (int r = 0; r < rounds; r++)
             {
                 var round = new List<VideoItem>(videos);
-                for (int i = round.Count - 1; i > 0; i--) { int j = Rng.Next(i + 1); var t = round[i]; round[i] = round[j]; round[j] = t; }
-                if (seq.Count > 0 && round[0] == seq[seq.Count - 1]) { var t = round[0]; round[0] = round[round.Count - 1]; round[round.Count - 1] = t; }
+                for (int i = round.Count - 1; i > 0; i--)
+                {
+                    int j = Rng.Next(i + 1);
+                    var t = round[i]; round[i] = round[j]; round[j] = t;
+                }
+                if (seq.Count > 0 && round[0] == seq[seq.Count - 1] && round.Count > 1)
+                {
+                    var t = round[0]; round[0] = round[round.Count - 1]; round[round.Count - 1] = t;
+                }
                 seq.AddRange(round);
             }
             return seq;
@@ -369,43 +538,61 @@ namespace LiveTool.Engine
         void OnFfmpegExited(string reason)
         {
             if (_ff == null) return;
-            var nowUtc = DateTime.UtcNow;
+            long nowMono = VnClock.MonoMs;
             int code = _ff.ExitCode;
             string last = _ff.LastErrorLine;
-            bool wasStable = _ff.FirstAdvanceUtc != null && (nowUtc - _ff.FirstAdvanceUtc.Value).TotalMinutes >= _cfg.StableResetMin;
-            var tail = _ff.Tail();
-            bool everStreamed = _ff.FirstAdvanceUtc != null;
-            _ff.Dispose();
-            _ff = null;
+            var snap = _ff.GetSnapshot();
+            bool wasStable = snap.HasFirstAdvance && (nowMono - snap.FirstAdvanceMonoMs) >= _cfg.StableResetMin * 60000L;
+            bool everStreamed = snap.HasFirstAdvance;
+            bool livedOver30s = snap.HasFirstAdvance && (nowMono - snap.FirstAdvanceMonoMs) >= 30000;
+            var tail = livedOver30s ? _ff.TailRecent(15) : _ff.Tail();
+            DisposeFfmpegRunner();
             DeletePidFile();
 
-            if (wasStable) ResetBackoff();
+            if (wasStable) { ResetBackoff(); _consecutiveFails = 0; }
             int delay = BackoffSteps[Math.Min(_backoffIdx, BackoffSteps.Length - 1)];
             delay = Math.Min(delay, Math.Max(2, _cfg.BackoffMaxSec));
             _backoffIdx++;
-            if (_firstFailureUtc == null) _firstFailureUtc = nowUtc;
-            _nextRetryUtc = nowUtc.AddSeconds(delay);
+            _consecutiveFails++;
+            if (_firstFailureMs < 0) _firstFailureMs = nowMono;
+            _nextRetryMs = nowMono + delay * 1000L;
             _st.RestartCount++;
 
+            if (_consecutiveFails >= 3 && BackupServerFor(_cfg.Server) != null)
+            {
+                _useBackupServer = !_useBackupServer;
+                _consecutiveFails = 0;
+                _log.Warn("Kết nối thất bại 3 lần liên tiếp, chuyển sang máy chủ " + (_useBackupServer ? "dự phòng YouTube (?backup=1)." : "chính YouTube."));
+            }
+
             var msg = reason ?? ("ffmpeg dừng (mã " + code + ")" + (string.IsNullOrEmpty(last) ? "" : ": " + last));
-            _st.LastError = Hint(msg, tail, everStreamed);
+            _st.LastError = ClassifyError(msg, tail, everStreamed);
             _log.Warn(msg + ". Thử lại sau " + delay + " giây (lần " + _st.RestartCount + ").");
             SetState(StreamStates.Reconnecting, "Đang kết nối lại");
         }
 
-        static string Hint(string msg, string[] tail, bool everStreamed)
+        public static string ClassifyError(string msg, string[] tail, bool everStreamed)
         {
-            var all = msg + "\n" + string.Join("\n", tail);
+            var all = (msg ?? "") + "\n" + string.Join("\n", tail ?? new string[0]);
             var lower = all.ToLowerInvariant();
-            // Không tới được máy chủ: lỗi mạng thật.
-            if (lower.Contains("connection refused") || lower.Contains("timed out") || lower.Contains("unreachable") || (lower.Contains("connection to tcp://") && lower.Contains("failed"))
-                || lower.Contains("failed to resolve") || lower.Contains("no such host") || lower.Contains("cannot resolve") || lower.Contains("could not resolve"))
-                return msg + " → Không kết nối được tới máy chủ. Kiểm tra mạng của VPS.";
-            // Kết nối được nhưng máy chủ đóng ngay khi bắt đầu phát, chưa gửi được dữ liệu nào: YouTube từ chối stream key.
-            if (!everStreamed && (lower.Contains("i/o error") || lower.Contains("broken pipe") || lower.Contains("end of file")
-                || lower.Contains("connection reset") || lower.Contains("error writing") || lower.Contains("server error") || lower.Contains("input/output")))
+            if (lower.Contains("certificate") || lower.Contains("gnutls"))
+                return msg + " → Lỗi chứng chỉ TLS/SSL (trên Windows 7 hãy kiểm tra cập nhật gốc chứng chỉ / thử chuyển rtmp://).";
+
+            if (lower.Contains("connection refused") || lower.Contains("timed out") || lower.Contains("etimedout")
+                || lower.Contains("error number -138") || lower.Contains("cannot read rtmp handshake")
+                || lower.Contains("cannot open connection") || lower.Contains("error in the pull function")
+                || lower.Contains("connection aborted") || lower.Contains("unreachable")
+                || (lower.Contains("connection to tcp://") && lower.Contains("failed"))
+                || lower.Contains("failed to resolve") || lower.Contains("no such host")
+                || lower.Contains("cannot resolve") || lower.Contains("could not resolve"))
+                return msg + " → Không kết nối được tới máy chủ. Kiểm tra mạng hoặc tường lửa của VPS.";
+
+            if (!everStreamed && (lower.Contains("i/o error") || lower.Contains("io error") || lower.Contains("broken pipe")
+                || lower.Contains("end of file") || lower.Contains("connection reset") || lower.Contains("error writing")
+                || lower.Contains("server error") || lower.Contains("input/output")))
                 return msg + " → Máy chủ từ chối luồng. Kiểm tra stream key (đúng, chưa bị đổi) và luồng trên YouTube Studio.";
-            if (lower.Contains("i/o error") || lower.Contains("network"))
+
+            if (lower.Contains("i/o error") || lower.Contains("io error") || lower.Contains("network"))
                 return msg + " → Mất kết nối khi đang phát. Kiểm tra mạng của VPS.";
             if (lower.Contains("non-monotonous") || lower.Contains("non monotonically"))
                 return msg + " → Video trong playlist khác thông số, hãy kiểm tra và chuẩn hoá.";
@@ -416,35 +603,49 @@ namespace LiveTool.Engine
             return msg;
         }
 
-        void StopFfmpeg(string reason)
+        void DisposeFfmpegRunner()
+        {
+            if (_ff == null) return;
+            _ff.Dispose();
+            _ff = null;
+            if ((++_ffDisposeCount % 5) == 0)
+            {
+                try { GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, false); } catch { }
+            }
+        }
+
+        void StopFfmpeg(string reason, bool preserveLiveSince = false)
         {
             if (_ff == null) return;
             _log.Info("Dừng ffmpeg: " + reason + ".");
             _ff.Stop(5000);
-            _ff.Dispose();
-            _ff = null;
+            DisposeFfmpegRunner();
             DeletePidFile();
-            _st.LiveSinceUtc = "";
+            if (!preserveLiveSince) _st.LiveSinceUtc = "";
         }
 
         void ResetBackoff()
         {
             _backoffIdx = 0;
-            _firstFailureUtc = null;
+            _firstFailureMs = -1;
         }
 
         void SetState(string state, string message)
         {
-            if (_st.State != state) _log.Info("Trạng thái: " + state + " – " + message);
+            if (_st.State != state)
+            {
+                _log.Info("Trạng thái: " + state + " – " + message);
+                _lastStatusWriteMs = -100000;
+            }
             _st.State = state;
             _st.Message = message;
         }
 
-        void UpdateScheduleText(DateTime now, bool active)
+        void UpdateScheduleText(DateTimeOffset nowVn, bool active)
         {
-            var next = _cfg.Schedule.NextChange(now);
-            if (active) _st.ScheduleText = next == null ? "" : "Dừng " + ScheduleConfig.FormatWhen(next.Value, now);
-            else _st.ScheduleText = next == null ? "" : "Bắt đầu " + ScheduleConfig.FormatWhen(next.Value, now);
+            var next = _cfg.Schedule.NextChange(nowVn);
+            if (active) _st.ScheduleText = next == null ? "" : "Dừng " + ScheduleConfig.FormatWhen(next.Value, nowVn);
+            else _st.ScheduleText = next == null ? "" : "Bắt đầu " + ScheduleConfig.FormatWhen(next.Value, nowVn);
         }
 
         void UpdateCurrentFile()
@@ -461,7 +662,8 @@ namespace LiveTool.Engine
             {
                 if (pos < vids[i].DurationSec || i == vids.Count - 1)
                 {
-                    var f = vids[i].File; int idx = _cfg.Videos.FindIndex(x => x.File == f);
+                    var f = vids[i].File;
+                    int idx = _cfg.Videos.FindIndex(x => x.File == f);
                     _st.CurrentFile = (idx >= 0 ? (idx + 1) + "/" + n + " · " : "") + vids[i].File;
                     _st.NextFile = vids[(i + 1) % vids.Count].File;
                     return;
@@ -472,22 +674,28 @@ namespace LiveTool.Engine
 
         void WriteStatus(bool force)
         {
-            var now = DateTime.UtcNow;
-            if (!force && (now - _lastStatusWrite).TotalMilliseconds < 1900) return;
-            _lastStatusWrite = now;
-            _st.UpdatedUtc = StreamStatus.Iso(now);
-            try { JsonFile.Write(_p.StatusFile, _st); }
+            long nowMono = VnClock.MonoMs;
+            int intervalMs = (_ff != null) ? 1900 : 4500;
+            if (!force && (nowMono - _lastStatusWriteMs) < intervalMs) return;
+            _lastStatusWriteMs = nowMono;
+            _st.UpdatedUtc = StreamStatus.Iso(DateTime.UtcNow);
+            try { JsonFile.WriteDict(_p.StatusFile, _st.ToDict(), false, false); }
             catch (Exception ex) { _log.Warn("Ghi status lỗi: " + ex.Message); }
         }
 
-        // ---------- Dọn ffmpeg mồ côi (phòng khi Job Object không dùng được) ----------
+        // ---------- Dọn ffmpeg mồ côi ----------
 
-        void WritePidFile(int pid)
+        void WritePidFile(int pid, long ticks)
         {
             try
             {
-                using (var proc = Process.GetProcessById(pid))
-                    File.WriteAllText(_p.FfmpegPidFile, pid + ";" + proc.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture));
+                if (pid <= 0) return;
+                if (ticks <= 0)
+                {
+                    using (var proc = Process.GetProcessById(pid))
+                        ticks = proc.StartTime.ToUniversalTime().Ticks;
+                }
+                JsonFile.WriteTextAtomic(_p.FfmpegPidFile, pid + ";" + ticks.ToString(CultureInfo.InvariantCulture));
             }
             catch { }
         }
@@ -506,20 +714,8 @@ namespace LiveTool.Engine
                 int pid; long ticks;
                 if (parts.Length == 2 && int.TryParse(parts[0], out pid) && long.TryParse(parts[1], out ticks))
                 {
-                    try
-                    {
-                        using (var proc = Process.GetProcessById(pid))
-                        {
-                            if (proc.ProcessName.Equals("ffmpeg", StringComparison.OrdinalIgnoreCase) &&
-                                Math.Abs(proc.StartTime.ToUniversalTime().Ticks - ticks) < TimeSpan.TicksPerSecond)
-                            {
-                                _log.Warn("Phát hiện ffmpeg mồ côi (pid " + pid + ") từ lần chạy trước, dừng nó để tránh đẩy trùng luồng.");
-                                proc.Kill();
-                                proc.WaitForExit(5000);
-                            }
-                        }
-                    }
-                    catch (ArgumentException) { /* không còn tồn tại */ }
+                    if (ProcessUtil.KillProcessIfMatch(pid, ticks, "ffmpeg"))
+                        _log.Warn("Phát hiện ffmpeg mồ côi (pid " + pid + ") từ lần chạy trước, đã dừng để tránh đẩy trùng luồng.");
                 }
                 DeletePidFile();
             }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -8,14 +9,10 @@ using LiveTool.Ui;
 
 namespace LiveTool.Manager
 {
-    /// <summary>
-    /// Thêm luồng trong MỘT pop-up: tên, stream key, video. Video được đưa vào một thư mục nháp
-    /// (streams\.new-...) ngay khi chọn; bấm Tạo luồng thì thư mục nháp đổi tên thành thư mục luồng,
-    /// bấm Huỷ thì thư mục nháp bị xoá.
-    /// </summary>
-    sealed class AddStreamDialog : Form
+    public sealed class AddStreamDialog : Form
     {
-        readonly string _root;
+        readonly string _appDir;
+        readonly string _dataDir;
         readonly StreamPaths _staging;
         readonly StreamConfig _cfg;
         readonly InputBox _name, _key;
@@ -24,10 +21,11 @@ namespace LiveTool.Manager
         bool _done;
         public StreamPaths CreatedStream { get; private set; }
 
-        public AddStreamDialog(string root)
+        public AddStreamDialog(string appDir, string dataDir)
         {
-            _root = root;
-            _staging = StreamProvisioner.CreateStaging(root);
+            _appDir = appDir;
+            _dataDir = dataDir;
+            _staging = StreamProvisioner.CreateStaging(appDir, dataDir);
             _cfg = StreamConfig.Load(_staging);
 
             Theme.ApplyForm(this);
@@ -45,7 +43,7 @@ namespace LiveTool.Manager
             var cancel = new FluentButton("Huỷ", ButtonKind.Secondary);
             create.Click += (s, e) => Create();
             cancel.Click += (s, e) => Close();
-            UiKit.Hint(create, "Tạo luồng và kích hoạt theo lịch: Chạy ngay thì phát luôn, Lên lịch thì tự phát khi tới giờ.");
+            UiKit.Hint(create, "Tạo luồng và kích hoạt theo lịch (giờ VN UTC+7): Chạy ngay thì phát luôn, Lên lịch thì tự phát khi tới giờ.");
             var right = UiKit.ButtonRow(true, create, cancel);
             right.Dock = DockStyle.Right;
             footer.Controls.Add(right);
@@ -70,10 +68,11 @@ namespace LiveTool.Manager
             keyBox.Controls.Add(show);
             info.Add(new SettingRow("Stream key", "Lấy trong YouTube Studio → Phát trực tiếp. Key được mã hoá khi lưu.", keyBox, 340));
 
-            page.Add(UiKit.Heading("Lịch phát", null));
+            page.Add(UiKit.Heading("Lịch phát (Giờ Việt Nam UTC+7)", null));
             _schedule = page.Add(new ScheduleEditor(_cfg.Schedule));
             page.Add(UiKit.Heading("Video", null));
             _editor = page.Add(new VideoListEditor(_staging, _cfg));
+            _editor.DeferMove = true;
             _editor.Changed += (s, e) => { _cfg.Save(_staging); _editor.CommitDeletes(); };
 
             AcceptButton = null;
@@ -84,14 +83,14 @@ namespace LiveTool.Manager
         {
             var name = _name.Text.Trim();
             var key = _key.Text.Trim();
-            var err = StreamProvisioner.ValidateName(_root, name);
+            var err = StreamProvisioner.ValidateName(_dataDir, name);
             if (err != null) { FluentDialog.Error(this, "Tên luồng chưa hợp lệ", err); _name.Focus(); return; }
             if (key.Length == 0) { FluentDialog.Error(this, "Thiếu stream key", "Hãy nhập stream key."); _key.Focus(); return; }
             if (key.IndexOfAny(new[] { ' ', '\t', '/', '\\', '"' }) >= 0) { FluentDialog.Error(this, "Stream key không hợp lệ", "Key không được chứa dấu cách, / hoặc \\."); return; }
             if (_cfg.Videos.Count == 0) { FluentDialog.Error(this, "Chưa có video", "Bấm \"+ Thêm video\" hoặc kéo thả file vào danh sách."); return; }
             var missing = _cfg.Videos.FirstOrDefault(v => !File.Exists(_staging.VideoPath(v.File)));
             if (missing != null) { FluentDialog.Error(this, "Thiếu file", "Không thấy " + missing.File + "."); return; }
-            var schedErrors = new System.Collections.Generic.List<string>();
+            var schedErrors = new List<string>();
             var sched = _schedule.Read(schedErrors);
             if (schedErrors.Count > 0) { FluentDialog.Error(this, "Lịch phát chưa hợp lệ", string.Join("\n", schedErrors.ToArray())); return; }
             var bad = _cfg.ActiveVideos().Where(v => v.Critical).ToList();
@@ -99,12 +98,16 @@ namespace LiveTool.Manager
                 bad[0].File + ": " + bad[0].FirstIssue, "Nên bấm Chuẩn hoá trước khi tạo.", "Vẫn tạo", false)) return;
             try
             {
+                bool machineScope = false;
+                try { machineScope = RootSettings.Load(_dataDir).UseServiceMode; } catch { }
                 _cfg.Name = name;
-                _cfg.SetStreamKey(key);
+                _cfg.SetStreamKey(key, machineScope);
                 _cfg.Schedule = sched;
                 _cfg.RunMode = sched.RunModeWhenStarted;
                 _cfg.Save(_staging);
-                CreatedStream = StreamProvisioner.Promote(_root, _staging, name);
+                CreatedStream = StreamProvisioner.Promote(_appDir, _dataDir, _staging, name);
+                // Chỉ xoá file gốc (nếu nhập theo chế độ Di chuyển) SAU KHI tạo luồng thành công.
+                _editor.CommitDeferredMoves();
                 _done = true;
                 DialogResult = DialogResult.OK;
                 Close();
@@ -120,7 +123,7 @@ namespace LiveTool.Manager
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (!_done && _cfg.Videos.Count > 0 && !FluentDialog.Confirm(this, "Bỏ luồng đang tạo?",
-                "Các video đã đưa vào sẽ bị bỏ. File gốc vẫn còn.", null, "Bỏ luồng này", true))
+                "Các video trong nháp sẽ bị bỏ. File gốc bên ngoài vẫn còn nguyên.", null, "Bỏ luồng này", true))
             {
                 e.Cancel = true;
                 return;

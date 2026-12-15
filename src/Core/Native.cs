@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace LiveTool.Core
 {
@@ -7,6 +9,7 @@ namespace LiveTool.Core
     {
         // ---------- Job Object ----------
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
 
@@ -18,6 +21,75 @@ namespace LiveTool.Core
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr h);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetProcessTimes(IntPtr hProcess, out long creationTime, out long exitTime, out long kernelTime, out long userTime);
+
+        public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+        /// <summary>Lấy đường dẫn file exe theo PID bất kể 32-bit/64-bit và xuyên mức quyền (Win7+).</summary>
+        public static string GetProcessImagePathById(int pid)
+        {
+            if (pid <= 0) return null;
+            IntPtr h = IntPtr.Zero;
+            try
+            {
+                h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (h == IntPtr.Zero) return null;
+                int cap = 1024;
+                var sb = new StringBuilder(cap);
+                if (QueryFullProcessImageName(h, 0, sb, ref cap)) return sb.ToString();
+            }
+            catch { }
+            finally
+            {
+                if (h != IntPtr.Zero) CloseHandle(h);
+            }
+            return null;
+        }
+
+        public static bool TryGetProcessStartUtc(int pid, out DateTime startUtc)
+        {
+            startUtc = DateTime.MinValue;
+            if (pid <= 0) return false;
+            IntPtr h = IntPtr.Zero;
+            try
+            {
+                h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (h == IntPtr.Zero) return false;
+                long created, exit, kernel, user;
+                if (!GetProcessTimes(h, out created, out exit, out kernel, out user)) return false;
+                startUtc = DateTime.FromFileTimeUtc(created);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (h != IntPtr.Zero) CloseHandle(h);
+            }
+        }
+
+        /// <summary>Lấy đường dẫn file exe của tiến trình bất kể 32-bit hay 64-bit (hoạt động từ Vista/Win7+).</summary>
+        public static string GetProcessImagePath(Process p)
+        {
+            if (p == null) return null;
+            try
+            {
+                var byId = GetProcessImagePathById(p.Id);
+                if (!string.IsNullOrEmpty(byId)) return byId;
+            }
+            catch { }
+            try { return p.MainModule.FileName; } catch { return null; }
+        }
 
         public const int JobObjectExtendedLimitInformation = 9;
         public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
@@ -55,7 +127,7 @@ namespace LiveTool.Core
             public UIntPtr PeakJobMemoryUsed;
         }
 
-        // ---------- Hardlink / ổ đĩa ----------
+        // ---------- Hardlink ----------
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
 
@@ -81,9 +153,6 @@ namespace LiveTool.Core
 
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWCP_ROUND = 2;
-
-        [DllImport("user32.dll")]
-        public static extern bool SetProcessDPIAware();
     }
 
     /// <summary>
@@ -116,10 +185,9 @@ namespace LiveTool.Core
             finally { Marshal.FreeHGlobal(ptr); }
         }
 
-        /// <summary>Trả về false nếu không gắn được (ví dụ Win7 khi tiến trình cha đã ở trong job khác).</summary>
-        public bool Assign(System.Diagnostics.Process p)
+        public bool Assign(Process p)
         {
-            if (_handle == IntPtr.Zero) return false;
+            if (_handle == IntPtr.Zero || p == null) return false;
             try { return Native.AssignProcessToJobObject(_handle, p.Handle); }
             catch { return false; }
         }

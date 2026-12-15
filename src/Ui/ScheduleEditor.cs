@@ -7,9 +7,7 @@ using LiveTool.Core;
 namespace LiveTool.Ui
 {
     /// <summary>
-    /// Chọn lịch phát: Chạy ngay / Lên lịch (thời điểm bắt đầu), và thời điểm dừng tuỳ chọn
-    /// (bỏ trống = phát vĩnh viễn). Trong khoảng phát video luôn lặp liên tục.
-    /// Dùng chung cho pop-up Thêm luồng và trang Lịch phát.
+    /// Chọn lịch phát theo giờ Việt Nam (UTC+7): Chạy ngay / Lên lịch, và giờ dừng tuỳ chọn.
     /// </summary>
     public sealed class ScheduleEditor : CardPanel
     {
@@ -23,21 +21,24 @@ namespace LiveTool.Ui
 
         public ScheduleEditor(ScheduleConfig initial)
         {
+            Add(UiKit.Desc("Múi giờ áp dụng: Giờ Việt Nam (UTC+7), độc lập với múi giờ Windows/VPS."));
+
             _now = new FlatRadio("Chạy ngay");
-            _at = new FlatRadio("Lên lịch");
+            _at = new FlatRadio("Lên lịch (UTC+7)");
             UiKit.Hint(_now, "Bấm Bắt đầu (hoặc Tạo luồng) là phát ngay.");
-            UiKit.Hint(_at, "Đến thời điểm bắt đầu thì luồng tự phát. Máy khởi động lại sau thời điểm đó thì phát ngay.");
+            UiKit.Hint(_at, "Đến thời điểm bắt đầu (theo giờ Việt Nam UTC+7) thì luồng tự phát.");
             Add(UiKit.ButtonRow(false, _now, _at));
             _now.Margin = new Padding(0, 4, 20, 0);
             _at.Margin = new Padding(0, 4, 0, 0);
 
-            _start = new DateTimeBox(DateTime.Now.Date.AddDays(1).AddHours(8), 170);
+            var vnToday = VnClock.NowDateTime.Date;
+            _start = new DateTimeBox(vnToday.AddDays(1).AddHours(8), 170);
             var startLbl = Label("Bắt đầu lúc");
             _startRow = Add(UiKit.ButtonRow(false, startLbl, _start));
 
             _hasEnd = new FlatCheck("Dừng lúc") { Width = 96, AutoSize = false, Height = 28 };
-            UiKit.Hint(_hasEnd, "Bỏ chọn: phát vĩnh viễn, chỉ dừng khi bấm Dừng.\nChọn: tới giờ này luồng dừng hẳn và ngắt kết nối.");
-            _end = new DateTimeBox(DateTime.Now.Date.AddDays(1).AddHours(23), 170);
+            UiKit.Hint(_hasEnd, "Bỏ chọn: phát vĩnh viễn, chỉ dừng khi bấm Dừng.\nChọn: tới giờ này (UTC+7) luồng dừng hẳn và ngắt kết nối.");
+            _end = new DateTimeBox(vnToday.AddDays(1).AddHours(23), 170);
             Add(UiKit.ButtonRow(false, _hasEnd, _end));
             _hasEnd.Margin = new Padding(0, 0, 0, 0);
             startLbl.Margin = new Padding(0, 0, 0, 0);
@@ -55,7 +56,6 @@ namespace LiveTool.Ui
 
         static Label Label(string text)
         {
-            // Thụt 22px để chữ thẳng hàng với chữ của ô "Dừng lúc" bên dưới.
             return new Label { Text = text, Font = Theme.Body, ForeColor = Theme.Text, AutoSize = false, Size = new Size(96, 28), Padding = new Padding(21, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false };
         }
 
@@ -64,9 +64,9 @@ namespace LiveTool.Ui
             _loading = true;
             _at.Checked = s.IsScheduled;
             _now.Checked = !s.IsScheduled;
-            if (s.StartAt != null) _start.Value = s.StartAt;
+            if (s.StartAt != null) _start.Value = s.StartAt.Value.ToOffset(VnClock.Offset).DateTime;
             _hasEnd.Checked = s.StopAt != null;
-            if (s.StopAt != null) _end.Value = s.StopAt;
+            if (s.StopAt != null) _end.Value = s.StopAt.Value.ToOffset(VnClock.Offset).DateTime;
             _end.Enabled = _hasEnd.Checked;
             _loading = false;
             OnChanged();
@@ -85,11 +85,12 @@ namespace LiveTool.Ui
             }
             else
             {
-                var now = DateTime.Now;
+                var now = VnClock.Now;
                 string start = s.IsScheduled ? "Bắt đầu " + ScheduleConfig.FormatWhen(s.StartAt.Value, now) : "Phát ngay khi bấm Bắt đầu";
-                string stop = s.StopAt == null ? "phát liên tục, không tự dừng." : "dừng hẳn lúc " + ScheduleConfig.FormatWhen(s.StopAt.Value, now)
-                    + " (phát khoảng " + Span(s.StopAt.Value - (s.StartAt ?? now)) + ").";
-                _summary.Text = start + ", " + stop;
+                string stop = s.StopAt == null
+                    ? "phát liên tục, không tự dừng."
+                    : "dừng hẳn lúc " + ScheduleConfig.FormatWhen(s.StopAt.Value, now) + " (phát khoảng " + Span(s.StopAt.Value - (s.StartAt ?? now)) + ").";
+                _summary.Text = start + ", " + stop + " (Giờ Việt Nam UTC+7)";
                 _summary.ForeColor = Theme.SubText;
             }
             PerformLayout();
@@ -108,21 +109,20 @@ namespace LiveTool.Ui
             return string.Join(" ", parts.ToArray());
         }
 
-        /// <summary>Đọc lịch từ giao diện; lỗi (nếu có) được thêm vào errors.</summary>
         public ScheduleConfig Read(List<string> errors)
         {
             var s = new ScheduleConfig { Kind = _at.Checked ? ScheduleConfig.KindOnce : ScheduleConfig.KindAlways };
             if (_at.Checked)
             {
                 if (_start.Value == null) errors.Add("Thời điểm bắt đầu chưa đúng dạng ngày/tháng/năm giờ:phút.");
-                else s.OnceStart = ScheduleConfig.FormatDate(_start.Value.Value);
+                else s.OnceStart = ScheduleConfig.FormatDate(new DateTimeOffset(DateTime.SpecifyKind(_start.Value.Value, DateTimeKind.Unspecified), VnClock.Offset));
             }
             if (_hasEnd.Checked)
             {
                 if (_end.Value == null) errors.Add("Thời điểm dừng chưa đúng dạng ngày/tháng/năm giờ:phút.");
-                else s.OnceEnd = ScheduleConfig.FormatDate(_end.Value.Value);
+                else s.OnceEnd = ScheduleConfig.FormatDate(new DateTimeOffset(DateTime.SpecifyKind(_end.Value.Value, DateTimeKind.Unspecified), VnClock.Offset));
             }
-            if (errors.Count == 0) errors.AddRange(s.Validate(DateTime.Now));
+            if (errors.Count == 0) errors.AddRange(s.Validate(VnClock.Now));
             return s;
         }
     }

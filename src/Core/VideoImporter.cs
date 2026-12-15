@@ -28,15 +28,39 @@ namespace LiveTool.Core
             catch { return false; }
         }
 
+        public static string SafeImportName(string videosDir, string sourceFileName)
+        {
+            var safe = GoogleDrive.SafeFileName(sourceFileName);
+            int dirLen = string.IsNullOrEmpty(videosDir) ? 0 : Path.GetFullPath(videosDir).TrimEnd('\\', '/').Length;
+            // Chừa khoảng 25 ký tự sau videosDir\ cho hậu tố tạm khi Chuẩn hoá (.chuanhoa.xxxxxx.tmp.mp4) và .part để tránh vượt MAX_PATH (260) trên Win 7.
+            int maxNameLen = Math.Max(20, 235 - dirLen);
+            if (safe.Length <= maxNameLen) return safe;
+
+            var ext = Path.GetExtension(safe) ?? "";
+            var baseName = Path.GetFileNameWithoutExtension(safe);
+            int maxBase = Math.Max(4, maxNameLen - ext.Length);
+            if (baseName.Length > maxBase)
+                baseName = baseName.Substring(0, maxBase).TrimEnd('.', ' ');
+            if (string.IsNullOrWhiteSpace(baseName)) baseName = "video";
+            return baseName + ext;
+        }
+
         public static string UniqueName(string dir, string fileName)
         {
-            var baseName = Path.GetFileNameWithoutExtension(fileName);
-            var ext = Path.GetExtension(fileName);
-            var name = fileName;
+            var safe = SafeImportName(dir, fileName);
+            var baseName = Path.GetFileNameWithoutExtension(safe);
+            var ext = Path.GetExtension(safe);
+            int dirLen = string.IsNullOrEmpty(dir) ? 0 : Path.GetFullPath(dir).TrimEnd('\\', '/').Length;
+            int maxNameLen = Math.Max(20, 235 - dirLen);
+
+            var name = safe;
             int i = 2;
-            while (File.Exists(Path.Combine(dir, name)) || File.Exists(Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + ".mp4")) && !string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase))
+            while (File.Exists(Path.Combine(dir, name)) || (File.Exists(Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + ".mp4")) && !string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase)))
             {
-                name = baseName + " (" + i + ")" + ext;
+                var suffix = " (" + i + ")";
+                int maxBase = Math.Max(4, maxNameLen - suffix.Length - ext.Length);
+                var b = baseName.Length > maxBase ? baseName.Substring(0, maxBase).TrimEnd('.', ' ') : baseName;
+                name = b + suffix + ext;
                 i++;
             }
             return name;
@@ -46,7 +70,7 @@ namespace LiveTool.Core
         public static string Import(string source, string videosDir, ImportMethod method, Action<int> progress, CancellationToken ct, out string methodUsed)
         {
             Directory.CreateDirectory(videosDir);
-            var name = UniqueName(videosDir, Path.GetFileName(source));
+            var name = UniqueName(videosDir, SafeImportName(videosDir, Path.GetFileName(source)));
             var dest = Path.Combine(videosDir, name);
             bool same = SameNtfsVolume(source, videosDir);
 

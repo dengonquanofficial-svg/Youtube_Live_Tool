@@ -4,16 +4,16 @@ using System.Windows.Forms;
 using LiveTool.Core;
 using LiveTool.Ui;
 
-namespace LiveTool.View
+namespace LiveTool.Manager
 {
-    /// <summary>Trang Stream key. Máy chủ và các ngưỡng tự phục hồi nằm trong Cài đặt chung (dùng chung mọi luồng).</summary>
     sealed class KeyPage : Panel
     {
-        readonly ViewForm _f;
+        readonly StreamPopupForm _f;
         readonly InputBox _key;
         readonly WrapLabel _keyWarn;
+        readonly WrapLabel _serverLabel;
 
-        public KeyPage(ViewForm f)
+        public KeyPage(StreamPopupForm f)
         {
             _f = f;
             BackColor = Theme.Window;
@@ -32,15 +32,23 @@ namespace LiveTool.View
             keyBox.Controls.Add(_key);
             keyBox.Controls.Add(show);
             card.Add(new SettingRow("Stream key", "Lấy trong YouTube Studio → Phát trực tiếp. Key được mã hoá trong config.json và luôn được che trong log.", keyBox, 340));
-            _keyWarn = card.Add(UiKit.Desc("Không giải mã được key đã lưu (thư mục copy từ máy khác?). Hãy nhập lại."));
+            _keyWarn = card.Add(UiKit.Desc("Không giải mã được key đã lưu (khác tài khoản/máy?). Hãy nhập lại."));
             _keyWarn.ForeColor = Theme.Danger;
             _keyWarn.Visible = key == null;
-            var server = card.Add(UiKit.Desc("Máy chủ: " + (StreamConfig.IsDemoServer(f.Cfg.Server) ? "demo (phát thử)" : f.Cfg.Server)));
-            UiKit.Hint(server, "Đổi máy chủ trong Youtube Live Tool → Cài đặt chung (dùng chung cho mọi luồng).");
+            _serverLabel = card.Add(UiKit.Desc(""));
+            UiKit.Hint(_serverLabel, "Đổi máy chủ trong Youtube Live Tool → Cài đặt chung (dùng chung cho mọi luồng).");
+            RefreshServer();
+            VisibleChanged += (s, e) => { if (Visible) RefreshServer(); };
 
             var save = new FluentButton("Lưu", ButtonKind.Primary);
             save.Click += (s, e) => Save();
             card.Add(UiKit.ButtonRow(false, save));
+        }
+
+        public void RefreshServer()
+        {
+            var txt = "Máy chủ: " + (StreamConfig.IsDemoServer(_f.Cfg.Server) ? "demo (phát thử)" : _f.Cfg.Server);
+            if (_serverLabel.Text != txt) _serverLabel.Text = txt;
         }
 
         void Save()
@@ -49,8 +57,10 @@ namespace LiveTool.View
             if (key.Length == 0) { FluentDialog.Error(FindForm(), "Thiếu stream key", "Hãy nhập stream key."); return; }
             if (key.IndexOfAny(new[] { ' ', '\t', '/', '\\', '"' }) >= 0) { FluentDialog.Error(FindForm(), "Stream key không hợp lệ", "Key không được chứa dấu cách, / hoặc \\."); return; }
             bool changed = key != (_f.Cfg.GetStreamKey() ?? "");
-            _f.Cfg.SetStreamKey(key);
-            _f.SaveConfig();
+            bool machineScope = false;
+            try { machineScope = RootSettings.Load(_f.P.DataDir).UseServiceMode; } catch { }
+            _f.Cfg.SetStreamKey(key, machineScope);
+            _f.SaveConfig(true);
             _keyWarn.Visible = false;
             if (changed) _f.AskApplyNow();
             else FluentDialog.Info(FindForm(), "Đã lưu", "Không có thay đổi.");

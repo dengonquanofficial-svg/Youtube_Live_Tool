@@ -3,34 +3,39 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security;
+using System.Security.Principal;
+using System.ServiceProcess;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 using Microsoft.Win32;
 using LiveTool.Core;
+using LiveTool.Ui;
 
 namespace LiveTool.Manager
 {
-    /// <summary>Thông tin một thư mục luồng khi quét streams\.</summary>
-    sealed class StreamEntry
+    public sealed class StreamEntry
     {
         public StreamPaths Paths;
-        public StreamConfig Config;   // null = thư mục hỏng / xoá dở
+        public StreamConfig Config;
         public StreamStatus Status;
+        public DateTime ConfigLastWriteUtc;
         public bool EngineAlive;
     }
 
-    static class StreamRepository
+    public static class StreamRepository
     {
-        public static List<StreamEntry> Scan(string root)
+        public static List<StreamEntry> Scan(string appDir, string dataDir)
         {
             var list = new List<StreamEntry>();
-            var dir = RootPaths.StreamsDirOf(root);
+            var dir = RootPaths.StreamsDirOf(dataDir);
             if (!Directory.Exists(dir)) return list;
             foreach (var d in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
                 var name = Path.GetFileName(d);
                 if (name.StartsWith(".")) continue;
-                var p = new StreamPaths(d);
+                var p = new StreamPaths(d, appDir);
                 list.Add(Load(p));
             }
             return list;
@@ -38,102 +43,100 @@ namespace LiveTool.Manager
 
         public static StreamEntry Load(StreamPaths p)
         {
+            var st = JsonFile.Read(p.StatusFile, StreamStatus.FromDict);
+            DateTime cfgStamp = DateTime.MinValue;
+            try { if (File.Exists(p.ConfigFile)) cfgStamp = File.GetLastWriteTimeUtc(p.ConfigFile); } catch { }
             return new StreamEntry
             {
                 Paths = p,
                 Config = StreamConfig.Load(p),
-                Status = JsonFile.Read<StreamStatus>(p.StatusFile),
-                EngineAlive = ProcessUtil.IsEngineRunning(p)
+                Status = st,
+                ConfigLastWriteUtc = cfgStamp,
+                EngineAlive = ProcessUtil.IsEngineRunning(p, st)
             };
         }
     }
 
-    /// <summary>Tạo thư mục luồng mới: copy engine + cửa sổ luồng, liên kết ffmpeg, ghi config.</summary>
-    static class StreamProvisioner
+    public static class StreamProvisioner
     {
-        static readonly string[] Reserved = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
+        static readonly string[] Reserved =
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
 
-        public static string ValidateName(string root, string name)
+        public static string ValidateName(string dataDir, string name)
         {
             name = (name ?? "").Trim();
             if (name.Length == 0) return "Hãy nhập tên luồng.";
             if (name.Length > 60) return "Tên luồng tối đa 60 ký tự.";
             if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return "Tên luồng không được chứa các ký tự \\ / : * ? \" < > |";
             if (name.EndsWith(".") || name.StartsWith(".")) return "Tên luồng không được bắt đầu hoặc kết thúc bằng dấu chấm.";
-            if (Reserved.Contains(name.ToUpperInvariant())) return "Tên này bị Windows giữ riêng, hãy chọn tên khác.";
-            if (Directory.Exists(Path.Combine(RootPaths.StreamsDirOf(root), name))) return "Đã có luồng tên \"" + name + "\".";
+
+            int dot = name.IndexOf('.');
+            var stem = dot >= 0 ? name.Substring(0, dot) : name;
+            if (Reserved.Contains(stem.ToUpperInvariant())) return "Tên này bị Windows giữ riêng, hãy chọn tên khác.";
+
+            var targetDir = Path.Combine(RootPaths.StreamsDirOf(dataDir), name);
+            if (targetDir.Length + 100 > 255)
+                return "Đường dẫn luồng quá dài cho Windows 7 (vượt ngưỡng an toàn 255 ký tự). Hãy rút ngắn tên luồng.";
+
+            if (Directory.Exists(targetDir)) return "Đã có luồng tên \"" + name + "\".";
             return null;
         }
 
-        public static List<string> MissingBinaries(string root)
+        public static List<string> MissingBinaries(string appDir)
         {
-            var bin = RootPaths.BinDirOf(root);
             var missing = new List<string>();
-            foreach (var f in new[] { StreamPaths.EngineExeName, StreamPaths.ViewExeName, "ffmpeg.exe", "ffprobe.exe" })
-                if (!File.Exists(Path.Combine(bin, f))) missing.Add(f);
+            foreach (var f in new[] { StreamPaths.EngineExeName, StreamPaths.WatchdogExeName, "ffmpeg.exe" })
+                if (!File.Exists(Path.Combine(appDir, f))) missing.Add(f);
             return missing;
         }
 
         public const string StagingPrefix = ".new-";
 
-        /// <summary>Thư mục nháp (ẩn khỏi danh sách) để đưa video vào trong lúc điền pop-up Thêm luồng.</summary>
-        public static StreamPaths CreateStaging(string root)
+        /// <summary>Thư mục nháp (không chép bản sao ffmpeg/exe vào từng luồng).</summary>
+        public static StreamPaths CreateStaging(string appDir, string dataDir)
         {
-            var missing = MissingBinaries(root);
-            if (missing.Count > 0) throw new Exception("Thiếu file trong thư mục _bin: " + string.Join(", ", missing.ToArray()));
-            var dir = Path.Combine(RootPaths.StreamsDirOf(root), StagingPrefix + DateTime.Now.ToString("yyyyMMddHHmmssfff"));
-            var p = new StreamPaths(dir);
+            var missing = MissingBinaries(appDir);
+            if (missing.Count > 0) throw new Exception("Thiếu file chương trình trong thư mục app: " + string.Join(", ", missing.ToArray()));
+            var dir = Path.Combine(RootPaths.StreamsDirOf(dataDir), StagingPrefix + DateTime.Now.ToString("yyyyMMddHHmmssfff"));
+            var p = new StreamPaths(dir, appDir);
             Directory.CreateDirectory(dir);
             p.EnsureDirs();
-            CopyBinaries(root, p);
             var cfg = new StreamConfig { RunMode = RunModes.Stopped };
-            RootSettings.Load(root).ApplyTo(cfg);
+            RootSettings.Load(dataDir).ApplyTo(cfg);
             cfg.Save(p);
             return p;
         }
 
-        /// <summary>Đổi thư mục nháp thành thư mục luồng thật.</summary>
-        public static StreamPaths Promote(string root, StreamPaths staging, string name)
+        public static StreamPaths Promote(string appDir, string dataDir, StreamPaths staging, string name)
         {
-            var dest = Path.Combine(RootPaths.StreamsDirOf(root), name.Trim());
+            var dest = Path.Combine(RootPaths.StreamsDirOf(dataDir), name.Trim());
             for (int i = 0; ; i++)
             {
                 try { Directory.Move(staging.Dir, dest); break; }
                 catch (IOException) { if (i >= 9) throw; Thread.Sleep(300); }
                 catch (UnauthorizedAccessException) { if (i >= 9) throw; Thread.Sleep(300); }
             }
-            return new StreamPaths(dest);
+            return new StreamPaths(dest, appDir);
         }
 
-        /// <summary>Xoá các thư mục nháp còn sót (pop-up bị tắt ngang).</summary>
-        public static void CleanStaging(string root)
+        public static void CleanStaging(string dataDir)
         {
             try
             {
-                foreach (var d in Directory.GetDirectories(RootPaths.StreamsDirOf(root), StagingPrefix + "*"))
+                var dir = RootPaths.StreamsDirOf(dataDir);
+                if (!Directory.Exists(dir)) return;
+                foreach (var d in Directory.GetDirectories(dir, StagingPrefix + "*"))
                     try { Directory.Delete(d, true); } catch { }
             }
             catch { }
         }
-
-        /// <summary>LiveEngine/LiveView luôn là bản copy riêng; ffmpeg/ffprobe dùng liên kết cứng nếu cùng ổ (không tốn dung lượng).</summary>
-        public static void CopyBinaries(string root, StreamPaths p)
-        {
-            var bin = RootPaths.BinDirOf(root);
-            File.Copy(Path.Combine(bin, StreamPaths.EngineExeName), p.EngineExe, true);
-            File.Copy(Path.Combine(bin, StreamPaths.ViewExeName), p.ViewExe, true);
-            foreach (var tool in new[] { "ffmpeg.exe", "ffprobe.exe" })
-            {
-                var src = Path.Combine(bin, tool);
-                var dst = Path.Combine(p.Dir, tool);
-                if (File.Exists(dst)) continue;
-                if (!(VideoImporter.SameNtfsVolume(src, p.Dir) && Native.CreateHardLink(dst, src, IntPtr.Zero)))
-                    File.Copy(src, dst, true);
-            }
-        }
     }
 
-    static class StreamRemover
+    public static class StreamRemover
     {
         public static void Summarize(StreamPaths p, out int videoCount, out long totalBytes)
         {
@@ -143,7 +146,6 @@ namespace LiveTool.Manager
                 if (Directory.Exists(p.VideosDir)) videoCount = Directory.GetFiles(p.VideosDir).Count(f => !f.EndsWith(".part"));
                 foreach (var f in Directory.GetFiles(p.Dir, "*", SearchOption.AllDirectories))
                 {
-                    // ffmpeg/ffprobe thường là liên kết cứng tới _bin: không tính vào dung lượng giải phóng.
                     var n = Path.GetFileName(f).ToLowerInvariant();
                     if (Path.GetDirectoryName(f) == p.Dir && (n == "ffmpeg.exe" || n == "ffprobe.exe")) continue;
                     try { totalBytes += new FileInfo(f).Length; } catch { }
@@ -157,36 +159,27 @@ namespace LiveTool.Manager
             return string.Equals(Path.GetFullPath(f), Path.GetFullPath(p.ConfigFile), StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>File nằm ngay trong thư mục luồng (exe, ffmpeg, config): giữ tới khi mọi thứ khác đã xoá được.</summary>
         static bool IsCoreFile(StreamPaths p, string f)
         {
             return string.Equals(Path.GetDirectoryName(Path.GetFullPath(f)).TrimEnd('\\'), Path.GetFullPath(p.Dir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>Xoá vĩnh viễn thư mục luồng. Trả về danh sách file chưa xoá được (rỗng = xong).</summary>
         public static List<string> Delete(StreamPaths p)
         {
-            if (ProcessUtil.IsEngineRunning(p)) throw new Exception("Engine của luồng vẫn đang chạy. Hãy dừng luồng trong cửa sổ luồng trước.");
-            ProcessUtil.CloseAll(p.ViewExe, 3000);
+            if (ProcessUtil.IsEngineRunning(p)) throw new Exception("Engine của luồng vẫn đang chạy. Hãy dừng luồng trước.");
             var left = new List<string>();
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 left.Clear();
                 if (!Directory.Exists(p.Dir)) return left;
-                // config.json xoá sau cùng, chỉ khi mọi file khác đã xoá được: xoá dở thì luồng vẫn còn nguyên, không thành "Thư mục hỏng".
                 foreach (var f in Directory.GetFiles(p.Dir, "*", SearchOption.AllDirectories))
                 {
                     if (IsCoreFile(p, f)) continue;
-                    try
-                    {
-                        File.SetAttributes(f, FileAttributes.Normal);
-                        File.Delete(f);
-                    }
+                    try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); }
                     catch { left.Add(f); }
                 }
                 if (left.Count == 0)
                 {
-                    // Chương trình của luồng trước, config.json sau cùng.
                     var core = new List<string>(Directory.GetFiles(p.Dir, "*", SearchOption.TopDirectoryOnly));
                     core.Sort((a, b) => IsConfig(p, a).CompareTo(IsConfig(p, b)));
                     foreach (var f in core)
@@ -208,39 +201,109 @@ namespace LiveTool.Manager
     }
 
     /// <summary>
-    /// LiveTool.exe --ensure-all: bật lại engine của các luồng đang ở chế độ Phát liên tục / Theo lịch mà
-    /// engine không chạy. Không bao giờ dừng luồng nào. Chạy xong thì thoát.
+    /// Tự phục hồi qua Task Scheduler (XML: không giới hạn pin, không giới hạn 72h) + HKCU Run,
+    /// gọi LiveWatchdog.exe (~70 KB) thay vì exe chính. Tên tác vụ tách riêng theo User + DataDir.
     /// </summary>
-    static class EnsureAll
-    {
-        public static int Run(string root)
-        {
-            var log = new RotatingLog(RootPaths.LogsDirOf(root), "watchdog");
-            try { RootSettings.Load(root).ApplyLogLimits(log); log.Prune(); } catch { }
-            int started = 0;
-            foreach (var e in StreamRepository.Scan(root))
-            {
-                if (e.Config == null || e.Config.RunMode == RunModes.Stopped || e.EngineAlive) continue;
-                string err;
-                if (ProcessUtil.StartEngine(e.Paths, out err))
-                {
-                    started++;
-                    log.Warn("Engine của luồng \"" + e.Paths.Name + "\" không chạy (chế độ " + e.Config.RunMode + "), đã bật lại.");
-                }
-                else log.Error("Không bật lại được luồng \"" + e.Paths.Name + "\": " + err);
-            }
-            return started;
-        }
-    }
-
-    /// <summary>Tác vụ tự phục hồi: Task Scheduler (mỗi 2 phút) + khoá Run (khi đăng nhập). Không cần quyền admin.</summary>
-    static class Recovery
+    public static class Recovery
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-        static string TaskName(string root) { return @"LiveTool\Watch-" + StreamPaths.HashOf(root); }
-        static string RunValue(string root) { return "LiveTool-Watch-" + StreamPaths.HashOf(root); }
-        static string Command(string root) { return ProcessUtil.Quote(System.Windows.Forms.Application.ExecutablePath) + " --ensure-all"; }
+        static string SafeUserTag()
+        {
+            var u = Environment.UserName ?? "user";
+            var sb = new StringBuilder();
+            foreach (char c in u) sb.Append(char.IsLetterOrDigit(c) ? c : '_');
+            var s = sb.ToString();
+            return s.Length > 18 ? s.Substring(0, 18) : s;
+        }
+
+        public static string TaskName(string dataDir)
+        {
+            return "YoutubeLiveTool-Watch-" + SafeUserTag() + "-" + StreamPaths.HashOf(dataDir);
+        }
+
+        public static string RunValue(string dataDir)
+        {
+            return "YoutubeLiveTool-Watch-" + SafeUserTag() + "-" + StreamPaths.HashOf(dataDir);
+        }
+
+        public static string WatchdogExeOf(string appDir)
+        {
+            return Path.Combine(appDir.TrimEnd('\\', '/'), StreamPaths.WatchdogExeName);
+        }
+
+        public static string WatchdogArgs(string dataDir)
+        {
+            var clean = Path.GetFullPath((dataDir ?? "").TrimEnd('\\', '/'));
+            return "--ensure-all --data " + ProcessUtil.Quote(clean);
+        }
+
+        public static string Command(string appDir, string dataDir)
+        {
+            return ProcessUtil.Quote(WatchdogExeOf(appDir)) + " " + WatchdogArgs(dataDir);
+        }
+
+        public static string BuildTaskXml(string appDir, string dataDir, bool includeLogonTrigger = true)
+        {
+            var user = Environment.UserDomainName + "\\" + Environment.UserName;
+            var exe = SecurityElement.Escape(WatchdogExeOf(appDir));
+            var args = SecurityElement.Escape(WatchdogArgs(dataDir));
+            var work = SecurityElement.Escape(Path.GetFullPath(appDir.TrimEnd('\\', '/')));
+            var escapedUser = SecurityElement.Escape(user);
+
+            var triggers = new StringBuilder();
+            if (includeLogonTrigger)
+            {
+                triggers.Append(
+                    "    <LogonTrigger>\r\n" +
+                    "      <Enabled>true</Enabled>\r\n" +
+                    "      <UserId>" + escapedUser + "</UserId>\r\n" +
+                    "    </LogonTrigger>\r\n");
+            }
+            triggers.Append(
+                "    <TimeTrigger>\r\n" +
+                "      <Repetition>\r\n" +
+                "        <Interval>PT2M</Interval>\r\n" +
+                "        <StopAtDurationEnd>false</StopAtDurationEnd>\r\n" +
+                "      </Repetition>\r\n" +
+                "      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\r\n" +
+                "      <Enabled>true</Enabled>\r\n" +
+                "    </TimeTrigger>\r\n");
+
+            return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                "  <Triggers>\r\n" +
+                triggers.ToString() +
+                "  </Triggers>\r\n" +
+                "  <Principals>\r\n" +
+                "    <Principal id=\"Author\">\r\n" +
+                "      <UserId>" + escapedUser + "</UserId>\r\n" +
+                "      <LogonType>InteractiveToken</LogonType>\r\n" +
+                "      <RunLevel>LeastPrivilege</RunLevel>\r\n" +
+                "    </Principal>\r\n" +
+                "  </Principals>\r\n" +
+                "  <Settings>\r\n" +
+                "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                "    <AllowHardTerminate>true</AllowHardTerminate>\r\n" +
+                "    <StartWhenAvailable>true</StartWhenAvailable>\r\n" +
+                "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n" +
+                "    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>\r\n" +
+                "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n" +
+                "    <Enabled>true</Enabled>\r\n" +
+                "    <Hidden>true</Hidden>\r\n" +
+                "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +
+                "  </Settings>\r\n" +
+                "  <Actions Context=\"Author\">\r\n" +
+                "    <Exec>\r\n" +
+                "      <Command>" + exe + "</Command>\r\n" +
+                "      <Arguments>" + args + "</Arguments>\r\n" +
+                "      <WorkingDirectory>" + work + "</WorkingDirectory>\r\n" +
+                "    </Exec>\r\n" +
+                "  </Actions>\r\n" +
+                "</Task>";
+        }
 
         static int Schtasks(string args, out string output)
         {
@@ -263,50 +326,227 @@ namespace LiveTool.Manager
             }
         }
 
-        public static bool IsEnabled(string root)
+        public static bool IsEnabled(string dataDir)
         {
             string o;
-            return Schtasks("/Query /TN " + ProcessUtil.Quote(TaskName(root)), out o) == 0;
+            return Schtasks("/Query /TN " + ProcessUtil.Quote(TaskName(dataDir)), out o) == 0;
         }
 
-        public static void Enable(string root)
+        public static void Enable(string appDir, string dataDir)
         {
-            string o;
-            var user = Environment.UserDomainName + "\\" + Environment.UserName;
-            int code = Schtasks("/Create /F /TN " + ProcessUtil.Quote(TaskName(root)) +
-                                " /SC MINUTE /MO 2 /IT /RU " + ProcessUtil.Quote(user) +
-                                " /TR " + ProcessUtil.Quote(Command(root)), out o);
-            if (code != 0) throw new Exception("Không tạo được tác vụ trong Task Scheduler: " + o);
-            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
-                k.SetValue(RunValue(root), Command(root));
+            var xmlPath = Path.Combine(Path.GetTempPath(), "ylt-task-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                File.WriteAllText(xmlPath, BuildTaskXml(appDir, dataDir, true), Encoding.Unicode);
+                string o;
+                int code = Schtasks("/Create /F /TN " + ProcessUtil.Quote(TaskName(dataDir)) + " /XML " + ProcessUtil.Quote(xmlPath), out o);
+                if (code != 0)
+                {
+                    // Tài khoản chuẩn không có quyền Admin đôi khi bị Windows từ chối tạo <LogonTrigger>;
+                    // rơi về <TimeTrigger> định kỳ mỗi 2 phút vì HKCU\...\Run đã đảm nhiệm khởi động khi đăng nhập.
+                    File.WriteAllText(xmlPath, BuildTaskXml(appDir, dataDir, false), Encoding.Unicode);
+                    code = Schtasks("/Create /F /TN " + ProcessUtil.Quote(TaskName(dataDir)) + " /XML " + ProcessUtil.Quote(xmlPath), out o);
+                }
+                if (code != 0) throw new Exception("Không tạo được tác vụ trong Task Scheduler: " + o);
+                using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                    k.SetValue(RunValue(dataDir), Command(appDir, dataDir));
+            }
+            finally
+            {
+                try { if (File.Exists(xmlPath)) File.Delete(xmlPath); } catch { }
+            }
         }
 
-        /// <summary>
-        /// Tự phục hồi đang bật nhưng trỏ tới exe khác (đổi tên LiveTool.exe → YoutubeLiveTool.exe, chuyển thư mục):
-        /// tạo lại tác vụ trỏ đúng exe hiện tại. Chỉ đọc registry, rất nhẹ.
-        /// </summary>
-        public static void RefreshIfMoved(string root)
+        public static void RefreshIfMoved(string appDir, string dataDir)
         {
             try
             {
                 string cur;
                 using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
-                    cur = k == null ? null : k.GetValue(RunValue(root)) as string;
-                if (cur != null && !string.Equals(cur, Command(root), StringComparison.OrdinalIgnoreCase)) Enable(root);
+                    cur = k == null ? null : k.GetValue(RunValue(dataDir)) as string;
+                if (cur != null && !string.Equals(cur, Command(appDir, dataDir), StringComparison.OrdinalIgnoreCase))
+                    Enable(appDir, dataDir);
             }
             catch { }
         }
 
-        public static void Disable(string root)
+        public static void Disable(string dataDir)
         {
             string o;
-            Schtasks("/Delete /F /TN " + ProcessUtil.Quote(TaskName(root)), out o);
+            Schtasks("/Delete /F /TN " + ProcessUtil.Quote(TaskName(dataDir)), out o);
             try
             {
                 using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true))
-                    if (k != null && k.GetValue(RunValue(root)) != null) k.DeleteValue(RunValue(root));
+                    if (k != null && k.GetValue(RunValue(dataDir)) != null) k.DeleteValue(RunValue(dataDir));
             }
             catch { }
+        }
+
+        public static string ExtractExePath(string cmd)
+        {
+            var s = (cmd ?? "").Trim();
+            if (s.Length == 0) return "";
+            if (s[0] == '"')
+            {
+                int end = s.IndexOf('"', 1);
+                return end > 1 ? s.Substring(1, end - 1).Trim() : s.Substring(1).Trim();
+            }
+            int exeIdx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIdx >= 0)
+            {
+                int after = exeIdx + 4;
+                if (after == s.Length || char.IsWhiteSpace(s[after]))
+                    return s.Substring(0, after).Trim();
+            }
+            int sp = s.IndexOfAny(new[] { ' ', '\t' });
+            return sp > 0 ? s.Substring(0, sp).Trim() : s;
+        }
+
+        public static void DisableLegacyV1(string dataDir)
+        {
+            if (string.IsNullOrWhiteSpace(dataDir)) return;
+            string cleanData;
+            try { cleanData = Path.GetFullPath(dataDir.TrimEnd('\\', '/')).TrimEnd('\\', '/'); }
+            catch { return; }
+            if (string.IsNullOrEmpty(cleanData)) return;
+
+            var hash = StreamPaths.HashOf(cleanData);
+            string o;
+            Schtasks("/Delete /F /TN " + ProcessUtil.Quote(@"LiveTool\Watch-" + hash), out o);
+
+            const string prefix = "LiveTool-Watch-";
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (k == null) return;
+                    var exactName = prefix + hash;
+                    if (k.GetValue(exactName) != null)
+                        try { k.DeleteValue(exactName, false); } catch { }
+
+                    foreach (var valName in k.GetValueNames())
+                    {
+                        if (!valName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                        try
+                        {
+                            var exePath = ExtractExePath(k.GetValue(valName) as string);
+                            if (string.IsNullOrEmpty(exePath)) continue;
+                            var exeDir = Path.GetDirectoryName(exePath);
+                            if (string.IsNullOrEmpty(exeDir)) continue;
+                            var normDir = Path.GetFullPath(exeDir.TrimEnd('\\', '/')).TrimEnd('\\', '/');
+                            if (!string.Equals(normDir, cleanData, StringComparison.OrdinalIgnoreCase)) continue;
+
+                            k.DeleteValue(valName, false);
+                            var suffix = valName.Substring(prefix.Length);
+                            if (!string.IsNullOrEmpty(suffix))
+                                Schtasks("/Delete /F /TN " + ProcessUtil.Quote(@"LiveTool\Watch-" + suffix), out o);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    public static class ServiceManager
+    {
+        public static bool IsInstalled(string dataDir)
+        {
+            try
+            {
+                using (var sc = new ServiceController(RootPaths.ServiceNameOf(dataDir)))
+                {
+                    var _ = sc.Status;
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool IsRunning(string dataDir)
+        {
+            try
+            {
+                using (var sc = new ServiceController(RootPaths.ServiceNameOf(dataDir)))
+                    return sc.Status == ServiceControllerStatus.Running;
+            }
+            catch { return false; }
+        }
+
+        static bool IsAdmin()
+        {
+            using (var id = WindowsIdentity.GetCurrent())
+                return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+
+        static void RunWatchdogElevated(string appDir, string args)
+        {
+            var exe = Recovery.WatchdogExeOf(appDir);
+            if (!File.Exists(exe)) throw new Exception("Không tìm thấy " + exe);
+            var psi = new ProcessStartInfo(exe, args)
+            {
+                WorkingDirectory = appDir,
+                UseShellExecute = true,
+                Verb = IsAdmin() ? "" : "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            using (var p = Process.Start(psi))
+            {
+                p.WaitForExit();
+                if (p.ExitCode != 0) throw new Exception("LiveWatchdog trả về mã lỗi " + p.ExitCode + ".");
+            }
+        }
+
+        public static void EnableService(IWin32Window owner, string appDir, string dataDir, Action<string> report = null)
+        {
+            if (report != null) report("Đang chuyển mã hoá Stream Key sang Machine scope...");
+            List<string> errs;
+            Secret.MigrateAllSecrets(dataDir, true, out errs);
+            if (errs.Count > 0) throw new Exception(string.Join("\n", errs.ToArray()));
+
+            var rs = RootSettings.Load(dataDir);
+            rs.UseServiceMode = true;
+            rs.Save(dataDir);
+
+            try
+            {
+                if (report != null) report("Đang khoá quyền NTFS và cài đặt Windows Service (chờ UAC nếu có)...");
+                var ownerSid = AclUtil.CurrentUserSid().Value;
+                var cleanData = Path.GetFullPath(dataDir).TrimEnd('\\', '/');
+                RunWatchdogElevated(appDir, "--install-service --data " + ProcessUtil.Quote(cleanData) + " --owner " + ProcessUtil.Quote(ownerSid));
+                if (report != null) report("Đang dọn tác vụ Task Scheduler cũ...");
+                try { Recovery.Disable(dataDir); } catch { }
+            }
+            catch
+            {
+                // Hoàn tác về chế độ User nếu UAC bị huỷ hoặc cài Service thất bại.
+                List<string> rbErrs;
+                Secret.MigrateAllSecrets(dataDir, false, out rbErrs);
+                rs = RootSettings.Load(dataDir);
+                rs.UseServiceMode = false;
+                rs.Save(dataDir);
+                throw;
+            }
+        }
+
+        public static void DisableService(IWin32Window owner, string appDir, string dataDir, bool reenableTaskScheduler = true, Action<string> report = null)
+        {
+            if (report != null) report("Đang gỡ Windows Service (chờ UAC nếu có)...");
+            var cleanData = Path.GetFullPath(dataDir).TrimEnd('\\', '/');
+            RunWatchdogElevated(appDir, "--uninstall-service --data " + ProcessUtil.Quote(cleanData));
+
+            if (report != null) report("Đang chuyển Stream Key về tài khoản hiện tại...");
+            List<string> errs;
+            Secret.MigrateAllSecrets(dataDir, false, out errs);
+            var rs = RootSettings.Load(dataDir);
+            rs.UseServiceMode = false;
+            rs.Save(dataDir);
+            if (reenableTaskScheduler)
+            {
+                if (report != null) report("Đang bật lại tự phục hồi Task Scheduler...");
+                try { Recovery.Enable(appDir, dataDir); } catch { }
+            }
         }
     }
 }

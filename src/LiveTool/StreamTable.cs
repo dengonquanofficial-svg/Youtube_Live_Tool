@@ -9,13 +9,11 @@ using LiveTool.Ui;
 
 namespace LiveTool.Manager
 {
-    /// <summary>Vị trí các cột của bảng luồng: ● | Tên | FPS | Bitrate | Tốc độ | Thời gian phát | Tình trạng | Thao tác.</summary>
     static class Cols
     {
         public const int Pad = 12, Dot = 26, Fps = 54, Bitrate = 84, Speed = 60, Uptime = 92, Actions = 126;
         public static readonly string[] Titles = { "", "Tên luồng", "FPS", "Bitrate", "Tốc độ", "Đã phát", "Tình trạng", "" };
 
-        /// <summary>Trả về toạ độ x bắt đầu của 8 cột và độ rộng từng cột.</summary>
         public static void Layout(int width, out int[] x, out int[] w)
         {
             int fixedW = Dot + Fps + Bitrate + Speed + Uptime + Actions;
@@ -28,7 +26,6 @@ namespace LiveTool.Manager
         }
     }
 
-    /// <summary>Bảng luồng: khung viền + hàng tiêu đề + mỗi luồng một hàng.</summary>
     sealed class StreamTable : Panel
     {
         readonly Dictionary<string, StreamRow> _rows = new Dictionary<string, StreamRow>(StringComparer.OrdinalIgnoreCase);
@@ -46,11 +43,17 @@ namespace LiveTool.Manager
 
         public void Update(List<StreamEntry> entries)
         {
+            var prevOrder = new List<string>(_order.Count);
+            foreach (var r in _order) prevOrder.Add(r.Entry.Paths.Dir);
+
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool structureChanged = entries.Count != _order.Count;
+
             SuspendLayout();
             _order.Clear();
-            foreach (var e in entries)
+            for (int i = 0; i < entries.Count; i++)
             {
+                var e = entries[i];
                 seen.Add(e.Paths.Dir);
                 StreamRow row;
                 if (!_rows.TryGetValue(e.Paths.Dir, out row))
@@ -60,6 +63,11 @@ namespace LiveTool.Manager
                     row.DeleteClicked += r => { var h = DeleteClicked; if (h != null) h(r.Entry); };
                     _rows[e.Paths.Dir] = row;
                     Controls.Add(row);
+                    structureChanged = true;
+                }
+                else if (!structureChanged && i < prevOrder.Count && !string.Equals(prevOrder[i], e.Paths.Dir, StringComparison.OrdinalIgnoreCase))
+                {
+                    structureChanged = true;
                 }
                 row.SetEntry(e);
                 _order.Add(row);
@@ -71,10 +79,14 @@ namespace LiveTool.Manager
                 Controls.Remove(r);
                 r.Dispose();
                 _rows.Remove(key);
+                structureChanged = true;
             }
             ResumeLayout(false);
-            PerformLayout();
-            Invalidate();
+            if (structureChanged)
+            {
+                PerformLayout();
+                Invalidate();
+            }
         }
 
         const int HeaderH = 30, RowH = 38;
@@ -116,7 +128,7 @@ namespace LiveTool.Manager
             {
                 var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
                 if (i >= 2 && i <= 5) flags |= TextFormatFlags.Right;
-                TextRenderer.DrawText(g, Cols.Titles[i], Theme.Small, new Rectangle(x[i] + (i >= 2 && i <= 5 ? 0 : 0), 0, w[i] - (i >= 2 && i <= 5 ? 12 : 0), HeaderH), Theme.SubText, flags);
+                TextRenderer.DrawText(g, Cols.Titles[i], Theme.Small, new Rectangle(x[i], 0, w[i] - (i >= 2 && i <= 5 ? 12 : 0), HeaderH), Theme.SubText, flags);
             }
             if (_order.Count == 0)
                 TextRenderer.DrawText(g, EmptyText, Theme.Body, new Rectangle(Cols.Pad, HeaderH, Width - 2 * Cols.Pad, RowH), Theme.SubText,
@@ -124,7 +136,6 @@ namespace LiveTool.Manager
         }
     }
 
-    /// <summary>Một hàng của bảng: chỉ để xem, kèm nút Mở và Xoá (Xoá chỉ bật khi luồng đã dừng hẳn).</summary>
     sealed class StreamRow : Control
     {
         public StreamEntry Entry { get; private set; }
@@ -135,6 +146,7 @@ namespace LiveTool.Manager
         Color _dot = Theme.Gray, _stateColor = Theme.Text;
         string _name = "", _fps = "", _bitrate = "", _speed = "", _uptime = "", _state = "", _detail = "";
         string _tipText;
+        string _lastKey;
 
         public StreamRow()
         {
@@ -143,7 +155,7 @@ namespace LiveTool.Manager
             _delete = new FluentButton("Xoá", ButtonKind.Subtle) { Width = 54, Height = 26 };
             _open.Click += (s, e) => { var h = OpenClicked; if (h != null) h(this); };
             _delete.Click += (s, e) => { var h = DeleteClicked; if (h != null) h(this); };
-            UiKit.Hint(_open, "Mở cửa sổ luồng: bắt đầu, dừng, xem chi tiết. (Hoặc nhấp đúp vào hàng.)");
+            UiKit.Hint(_open, "Mở cửa sổ pop-up luồng: bắt đầu, dừng, xem chi tiết. (Hoặc nhấp đúp vào hàng.)");
             Controls.Add(_open);
             Controls.Add(_delete);
             DoubleClick += (s, e) => { var h = OpenClicked; if (h != null && _open.Enabled) h(this); };
@@ -153,41 +165,56 @@ namespace LiveTool.Manager
         {
             Entry = e;
             var cfg = e.Config;
-            _name = cfg != null && !string.IsNullOrEmpty(cfg.Name) ? cfg.Name : e.Paths.Name;
-            _fps = _bitrate = _speed = _uptime = "–";
+            string name = cfg != null && !string.IsNullOrEmpty(cfg.Name) ? cfg.Name : e.Paths.Name;
+            string fps = "–", bitrate = "–", speed = "–", uptime = "–", state = "", detail = "", tip;
+            Color dot, stateColor;
+            bool openEnabled, deleteEnabled;
+
             if (cfg == null)
             {
-                _dot = Theme.Red; _stateColor = Theme.Danger;
-                _state = "Thư mục hỏng"; _detail = "không đọc được config.json";
-                _open.Enabled = false; _delete.Enabled = true;
-                SetTip(e.Paths.Dir);
-                Invalidate();
-                return;
+                dot = Theme.Red; stateColor = Theme.Danger;
+                state = "Thư mục hỏng"; detail = "không đọc được config.json";
+                openEnabled = false; deleteEnabled = true;
+                tip = e.Paths.Dir;
             }
-            var info = Theme.Resolve(e.Status, cfg, e.EngineAlive);
-            var st = e.Status;
-            _dot = info.Color;
-            _state = info.Label;
-            _stateColor = info.State == StreamStates.Error ? Theme.Danger : Theme.Text;
-            bool live = info.State == StreamStates.Live && st != null;
-            if (live)
+            else
             {
-                _fps = st.Fps > 0 ? st.Fps.ToString("0", CultureInfo.InvariantCulture) : "–";
-                _bitrate = st.BitrateKbps > 0 ? st.BitrateKbps.ToString("0", CultureInfo.InvariantCulture) + " kbps" : "–";
-                _speed = st.Speed > 0 ? st.Speed.ToString("0.00", CultureInfo.InvariantCulture) + "x" : "–";
-                var since = StreamStatus.ParseIso(st.LiveSinceUtc);
-                _uptime = since != null ? ProcessUtil.FormatUptime(DateTime.UtcNow - since.Value) : "–";
+                var info = Theme.Resolve(e.Status, cfg, e.EngineAlive);
+                var st = e.Status;
+                dot = info.Color;
+                state = info.Label;
+                stateColor = info.State == StreamStates.Error ? Theme.Danger : Theme.Text;
+                bool live = info.State == StreamStates.Live && st != null;
+                if (live)
+                {
+                    fps = st.Fps > 0 ? st.Fps.ToString("0", CultureInfo.InvariantCulture) : "–";
+                    bitrate = st.BitrateKbps > 0 ? st.BitrateKbps.ToString("0", CultureInfo.InvariantCulture) + " kbps" : "–";
+                    speed = st.Speed > 0 ? st.Speed.ToString("0.00", CultureInfo.InvariantCulture) + "x" : "–";
+                    var since = StreamStatus.ParseIso(st.LiveSinceUtc);
+                    uptime = since != null ? ProcessUtil.FormatUptime(DateTime.UtcNow - since.Value) : "–";
+                }
+                if (info.State == StreamStates.Waiting && st != null) detail = st.ScheduleText;
+                else if ((info.State == StreamStates.Error || info.State == StreamStates.Reconnecting) && st != null) detail = st.LastError;
+                else if (live && cfg.Schedule.StopAt != null && st != null) detail = st.ScheduleText;
+                else if (info.State == StreamStates.Stopped) detail = cfg.Videos.Count + " video";
+                else detail = "";
+                openEnabled = true;
+                deleteEnabled = cfg.RunMode == RunModes.Stopped && !e.EngineAlive;
+                tip = name + "\n" + state + (string.IsNullOrEmpty(detail) ? "" : "\n" + detail) +
+                      (live && !string.IsNullOrEmpty(st.CurrentFile) ? "\nĐang phát: " + st.CurrentFile : "") +
+                      (deleteEnabled ? "" : "\nMuốn xoá: dừng luồng trong cửa sổ luồng trước.");
             }
-            if (info.State == StreamStates.Waiting && st != null) _detail = st.ScheduleText;
-            else if ((info.State == StreamStates.Error || info.State == StreamStates.Reconnecting) && st != null) _detail = st.LastError;
-            else if (live && cfg.Schedule.StopAt != null && st != null) _detail = st.ScheduleText;
-            else if (info.State == StreamStates.Stopped) _detail = cfg.Videos.Count + " video";
-            else _detail = "";
-            _open.Enabled = true;
-            _delete.Enabled = cfg.RunMode == RunModes.Stopped && !e.EngineAlive;
-            SetTip(_name + "\n" + _state + (string.IsNullOrEmpty(_detail) ? "" : "\n" + _detail) +
-                   (live && !string.IsNullOrEmpty(st.CurrentFile) ? "\nĐang phát: " + st.CurrentFile : "") +
-                   (_delete.Enabled ? "" : "\nMuốn xoá: dừng luồng trong cửa sổ luồng trước."));
+
+            var renderKey = string.Join("|", name, dot.ToArgb().ToString(), state, detail, fps, bitrate, speed, uptime, openEnabled ? "1" : "0", deleteEnabled ? "1" : "0");
+            if (renderKey == _lastKey) return;
+            _lastKey = renderKey;
+
+            _name = name; _dot = dot; _stateColor = stateColor;
+            _state = state; _detail = detail;
+            _fps = fps; _bitrate = bitrate; _speed = speed; _uptime = uptime;
+            if (_open.Enabled != openEnabled) _open.Enabled = openEnabled;
+            if (_delete.Enabled != deleteEnabled) _delete.Enabled = deleteEnabled;
+            SetTip(tip);
             Invalidate();
         }
 

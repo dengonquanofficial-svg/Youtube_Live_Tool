@@ -2,35 +2,164 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Text;
+using System.Threading;
 using LiveTool.Core;
 
 namespace LiveTool.Engine
 {
+    struct ProgressSnapshot
+    {
+        public long LastAdvanceMonoMs;
+        public long FirstAdvanceMonoMs;
+        public bool HasFirstAdvance;
+        public DateTime FirstAdvanceUtc;
+        public double OutTimeSec;
+        public double BitrateKbps;
+        public double Speed;
+        public double Fps;
+    }
+
     /// <summary>
-    /// Bọc một tiến trình ffmpeg: đọc -progress (stdout) và log (stderr) bất đồng bộ liên tục
-    /// để bộ đệm không bao giờ đầy, theo dõi out_time để phát hiện treo, dừng gọn bằng 'q'.
+    /// Luồng đọc pipe bền vững dùng lại suốt vòng đời Engine (chỉ dùng Monitor, không tạo Event hay Thread mới mỗi lần restart ffmpeg).
+    /// </summary>
+    sealed class PipeReaderWorker : IDisposable
+    {
+        readonly object _sync = new object();
+        readonly Thread _thread;
+        StreamReader _reader;
+        Action<string> _onLine;
+        bool _busy;
+        bool _stop;
+
+        public PipeReaderWorker()
+        {
+            _thread = new Thread(Loop) { IsBackground = true };
+            _thread.Start();
+        }
+
+        public void Attach(StreamReader reader, Action<string> onLine)
+        {
+            if (reader == null) return;
+            lock (_sync)
+            {
+                long deadline = VnClock.MonoMs + 1500;
+                while (_busy && !_stop)
+                {
+                    long rem = deadline - VnClock.MonoMs;
+                    if (rem <= 0) break;
+                    Monitor.Wait(_sync, (int)rem);
+                }
+                if (_stop || _busy) return;
+                _reader = reader;
+                _onLine = onLine;
+                _busy = true;
+                Monitor.PulseAll(_sync);
+            }
+        }
+
+        public void WaitIdle(int timeoutMs)
+        {
+            lock (_sync)
+            {
+                long deadline = VnClock.MonoMs + timeoutMs;
+                while (_busy && !_stop)
+                {
+                    long rem = deadline - VnClock.MonoMs;
+                    if (rem <= 0) break;
+                    Monitor.Wait(_sync, (int)rem);
+                }
+            }
+        }
+
+        void Loop()
+        {
+            while (true)
+            {
+                StreamReader sr;
+                Action<string> cb;
+                lock (_sync)
+                {
+                    while (!_busy && !_stop) Monitor.Wait(_sync);
+                    if (_stop) return;
+                    sr = _reader;
+                    cb = _onLine;
+                }
+                try
+                {
+                    using (sr)
+                    {
+                        string line;
+                        while ((line = sr.ReadLine()) != null)
+                        {
+                            if (cb != null) cb(line);
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    lock (_sync)
+                    {
+                        _reader = null;
+                        _onLine = null;
+                        _busy = false;
+                        Monitor.PulseAll(_sync);
+                    }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                _stop = true;
+                Monitor.PulseAll(_sync);
+            }
+            try { if (_thread.IsAlive) _thread.Join(1000); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Bọc một tiến trình ffmpeg: đọc -progress (stdout) và log (stderr) qua PipeReaderWorker tái sử dụng,
+    /// đóng/thu hồi tường minh mọi pipe handle để chạy hàng năm nhiều lần restart không rò rỉ handle/RAM.
     /// </summary>
     sealed class FfmpegRunner : IDisposable
     {
+        struct TailEntry
+        {
+            public long MonoMs;
+            public string Line;
+        }
+
         readonly RotatingLog _log;
         readonly object _lock = new object();
-        readonly Queue<string> _tail = new Queue<string>();
+        readonly object _statsLock = new object();
+        readonly Queue<TailEntry> _tail = new Queue<TailEntry>();
         Process _p;
+        PipeReaderWorker _outWorker;
+        PipeReaderWorker _errWorker;
 
-        public DateTime StartedUtc { get; private set; }
-        public DateTime LastAdvanceUtc { get; private set; }
-        public DateTime? FirstAdvanceUtc { get; private set; }
-        public double OutTimeSec { get; private set; }
-        public double BitrateKbps { get; private set; }
-        public double Speed { get; private set; }
-        public double Fps { get; private set; }
+        long _lastAdvanceMonoMs;
+        long _firstAdvanceMonoMs;
+        bool _hasFirstAdvance;
+        DateTime _firstAdvanceUtc;
+        double _outTimeSec;
+        long _lastTotalSize;
+        long _lastFrame;
+        double _bitrateKbps;
+        double _speed;
+        double _fps;
+
+        public long StartedMonoMs { get; private set; }
+        public long StartTimeUtcTicks { get; private set; }
         public string LastErrorLine { get; private set; }
-        public int Pid { get { try { return _p == null ? 0 : _p.Id; } catch { return 0; } } }
+        public int Pid { get; private set; }
 
-        // Giới hạn số dòng stderr ghi ra log mỗi phút, chống tràn log khi ffmpeg báo lỗi liên tục.
         int _logLinesThisMinute;
-        DateTime _logMinute = DateTime.UtcNow;
+        long _logMinuteMonoMs;
 
         public FfmpegRunner(RotatingLog log)
         {
@@ -52,7 +181,39 @@ namespace LiveTool.Engine
             get { try { return _p != null && _p.HasExited ? _p.ExitCode : 0; } catch { return -1; } }
         }
 
-        public void Start(string exe, string args, string workDir, KillOnCloseJob job)
+        public ProgressSnapshot GetSnapshot()
+        {
+            lock (_statsLock)
+            {
+                return new ProgressSnapshot
+                {
+                    LastAdvanceMonoMs = _lastAdvanceMonoMs,
+                    FirstAdvanceMonoMs = _firstAdvanceMonoMs,
+                    HasFirstAdvance = _hasFirstAdvance,
+                    FirstAdvanceUtc = _firstAdvanceUtc,
+                    OutTimeSec = _outTimeSec,
+                    BitrateKbps = _bitrateKbps,
+                    Speed = _speed,
+                    Fps = _fps
+                };
+            }
+        }
+
+        public long GetPrivateMemoryBytes()
+        {
+            try
+            {
+                if (_p == null || _p.HasExited) return 0;
+                _p.Refresh();
+                return _p.PrivateMemorySize64;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public void Start(string exe, string args, string workDir, KillOnCloseJob job, PipeReaderWorker outWorker = null, PipeReaderWorker errWorker = null)
         {
             var psi = new ProcessStartInfo(exe, args)
             {
@@ -65,38 +226,100 @@ namespace LiveTool.Engine
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
-            _p = new Process { StartInfo = psi, EnableRaisingEvents = false };
-            _p.OutputDataReceived += OnProgress;
-            _p.ErrorDataReceived += OnStderr;
-            StartedUtc = DateTime.UtcNow;
-            LastAdvanceUtc = StartedUtc;
-            _p.Start();
-            if (job != null && !job.Assign(_p))
+            var proc = new Process { StartInfo = psi, EnableRaisingEvents = false };
+            _p = proc;
+
+            long nowMono = VnClock.MonoMs;
+            StartedMonoMs = nowMono;
+            _logMinuteMonoMs = nowMono;
+            lock (_statsLock)
+            {
+                _lastAdvanceMonoMs = nowMono;
+                _hasFirstAdvance = false;
+                _firstAdvanceMonoMs = 0;
+                _firstAdvanceUtc = DateTime.MinValue;
+                _outTimeSec = 0;
+                _lastTotalSize = 0;
+                _lastFrame = 0;
+                _bitrateKbps = 0;
+                _speed = 0;
+                _fps = 0;
+            }
+
+            proc.Start();
+            try { Pid = proc.Id; } catch { Pid = 0; }
+            try { StartTimeUtcTicks = proc.StartTime.ToUniversalTime().Ticks; } catch { StartTimeUtcTicks = 0; }
+
+            if (job != null && !job.Assign(proc))
                 _log.Warn("Không gắn được ffmpeg vào Job Object; sẽ dùng file pid để dọn tiến trình mồ côi.");
-            try { _p.PriorityClass = ProcessPriorityClass.Normal; } catch { }
-            _p.BeginOutputReadLine();
-            _p.BeginErrorReadLine();
+            try { proc.PriorityClass = ProcessPriorityClass.Normal; } catch { }
+
+            _outWorker = outWorker;
+            _errWorker = errWorker;
+            if (_outWorker != null) _outWorker.Attach(proc.StandardOutput, HandleProgressLine);
+            else proc.BeginOutputReadLine();
+            if (_errWorker != null) _errWorker.Attach(proc.StandardError, HandleStderrLine);
+            else proc.BeginErrorReadLine();
         }
 
-        void OnProgress(object sender, DataReceivedEventArgs e)
+        void HandleProgressLine(string line)
         {
-            var line = e.Data;
             if (string.IsNullOrEmpty(line)) return;
             int eq = line.IndexOf('=');
             if (eq <= 0) return;
             var key = line.Substring(0, eq);
             var val = line.Substring(eq + 1).Trim();
+
             if (key == "out_time_us" || key == "out_time_ms")
             {
                 long us;
                 if (long.TryParse(val, out us) && us > 0)
                 {
                     double sec = us / 1000000.0;
-                    if (sec > OutTimeSec + 0.01)
+                    lock (_statsLock)
                     {
-                        OutTimeSec = sec;
-                        LastAdvanceUtc = DateTime.UtcNow;
-                        if (FirstAdvanceUtc == null) FirstAdvanceUtc = LastAdvanceUtc;
+                        if (!_hasFirstAdvance || Math.Abs(sec - _outTimeSec) > 0.01)
+                        {
+                            _outTimeSec = sec;
+                            long nowMono = VnClock.MonoMs;
+                            _lastAdvanceMonoMs = nowMono;
+                            if (!_hasFirstAdvance)
+                            {
+                                _hasFirstAdvance = true;
+                                _firstAdvanceMonoMs = nowMono;
+                                _firstAdvanceUtc = DateTime.UtcNow;
+                            }
+                        }
+                    }
+                }
+            }
+            else if (key == "total_size")
+            {
+                long sz;
+                if (long.TryParse(val, out sz) && sz > 0)
+                {
+                    lock (_statsLock)
+                    {
+                        if (sz > _lastTotalSize)
+                        {
+                            _lastTotalSize = sz;
+                            if (_hasFirstAdvance) _lastAdvanceMonoMs = VnClock.MonoMs;
+                        }
+                    }
+                }
+            }
+            else if (key == "frame")
+            {
+                long fr;
+                if (long.TryParse(val, out fr) && fr > 0)
+                {
+                    lock (_statsLock)
+                    {
+                        if (fr > _lastFrame)
+                        {
+                            _lastFrame = fr;
+                            if (_hasFirstAdvance) _lastAdvanceMonoMs = VnClock.MonoMs;
+                        }
                     }
                 }
             }
@@ -104,33 +327,39 @@ namespace LiveTool.Engine
             {
                 double kb;
                 var v = val.Replace("kbits/s", "").Trim();
-                if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out kb)) BitrateKbps = kb;
+                if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out kb))
+                    lock (_statsLock) _bitrateKbps = kb;
             }
             else if (key == "fps")
             {
                 double f;
-                if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) Fps = f;
+                if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out f))
+                    lock (_statsLock) _fps = f;
             }
             else if (key == "speed")
             {
                 double sp;
                 var v = val.TrimEnd('x').Trim();
-                if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out sp)) Speed = sp;
+                if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out sp))
+                    lock (_statsLock) _speed = sp;
             }
         }
 
-        void OnStderr(object sender, DataReceivedEventArgs e)
+        void HandleStderrLine(string line)
         {
-            var line = e.Data;
             if (string.IsNullOrWhiteSpace(line)) return;
             line = _log.Redact(line.Trim());
+            long nowMono = VnClock.MonoMs;
             lock (_lock)
             {
-                _tail.Enqueue(line);
+                _tail.Enqueue(new TailEntry { MonoMs = nowMono, Line = line });
                 while (_tail.Count > 200) _tail.Dequeue();
                 LastErrorLine = line;
-                var now = DateTime.UtcNow;
-                if ((now - _logMinute).TotalSeconds >= 60) { _logMinute = now; _logLinesThisMinute = 0; }
+                if (nowMono - _logMinuteMonoMs >= 60000)
+                {
+                    _logMinuteMonoMs = nowMono;
+                    _logLinesThisMinute = 0;
+                }
                 _logLinesThisMinute++;
                 if (_logLinesThisMinute <= 30) _log.Write("FFMP", line);
                 else if (_logLinesThisMinute == 31) _log.Write("FFMP", "(bỏ bớt log ffmpeg trong phút này)");
@@ -139,7 +368,25 @@ namespace LiveTool.Engine
 
         public string[] Tail()
         {
-            lock (_lock) return _tail.ToArray();
+            lock (_lock)
+            {
+                var arr = new string[_tail.Count];
+                int i = 0;
+                foreach (var item in _tail) arr[i++] = item.Line;
+                return arr;
+            }
+        }
+
+        public string[] TailRecent(int windowSec)
+        {
+            long cutoff = VnClock.MonoMs - windowSec * 1000L;
+            lock (_lock)
+            {
+                var list = new List<string>();
+                foreach (var item in _tail)
+                    if (item.MonoMs >= cutoff) list.Add(item.Line);
+                return list.ToArray();
+            }
         }
 
         /// <summary>Dừng gọn: gửi 'q' để ffmpeg đóng kết nối FLV, quá hạn thì kill.</summary>
@@ -154,15 +401,17 @@ namespace LiveTool.Engine
                     {
                         _p.StandardInput.Write("q");
                         _p.StandardInput.Flush();
-                        _p.StandardInput.Close();
                     }
                     catch { }
+                    try { _p.StandardInput.Close(); } catch { }
+                    try { _p.StandardInput.Dispose(); } catch { }
                     if (!_p.WaitForExit(graceMs))
                     {
                         _log.Warn("ffmpeg không tự thoát sau " + graceMs / 1000 + " giây, buộc dừng.");
                         Kill();
                     }
                 }
+                try { if (_p.HasExited) _p.WaitForExit(); } catch { }
             }
             catch { Kill(); }
         }
@@ -182,16 +431,31 @@ namespace LiveTool.Engine
 
         public void Dispose()
         {
-            if (_p == null) return;
-            try
+            var proc = _p;
+            if (proc != null)
             {
-                _p.OutputDataReceived -= OnProgress;
-                _p.ErrorDataReceived -= OnStderr;
-                if (!_p.HasExited) Kill();
-                _p.Dispose();
+                try { proc.StandardInput.Close(); } catch { }
+                try { proc.StandardInput.Dispose(); } catch { }
+                try
+                {
+                    if (!proc.HasExited) Kill();
+                    proc.WaitForExit(3000);
+                    if (proc.HasExited) proc.WaitForExit();
+                }
+                catch { }
             }
-            catch { }
-            _p = null;
+
+            try { if (_outWorker != null) _outWorker.WaitIdle(1500); } catch { }
+            try { if (_errWorker != null) _errWorker.WaitIdle(1500); } catch { }
+            _outWorker = null;
+            _errWorker = null;
+
+            if (proc != null)
+            {
+                try { proc.Dispose(); } catch { }
+                _p = null;
+            }
+            lock (_lock) _tail.Clear();
         }
     }
 }

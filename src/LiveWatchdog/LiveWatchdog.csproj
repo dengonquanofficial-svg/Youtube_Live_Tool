@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>LiveWatchdog</AssemblyName>
+    <RootNamespace>LiveTool.Watchdog</RootNamespace>
+    <PlatformTarget>x86</PlatformTarget>
+    <Prefer32Bit>true</Prefer32Bit>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+    <AssemblyTitle>Youtube Live Tool - tự phục hồi &amp; dịch vụ Windows</AssemblyTitle>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.ServiceProcess" />
+    <Compile Include="..\Core\VnClock.cs" Link="Core\VnClock.cs" />
+    <Compile Include="..\Core\MiniJson.cs" Link="Core\MiniJson.cs" />
+    <Compile Include="..\Core\JsonFile.cs" Link="Core\JsonFile.cs" />
+    <Compile Include="..\Core\InstallConfig.cs" Link="Core\InstallConfig.cs" />
+    <Compile Include="..\Core\StreamPaths.cs" Link="Core\StreamPaths.cs" />
+    <Compile Include="..\Core\Secret.cs" Link="Core\Secret.cs" />
+    <Compile Include="..\Core\Schedule.cs" Link="Core\Schedule.cs" />
+    <Compile Include="..\Core\Models.cs" Link="Core\Models.cs" />
+    <Compile Include="..\Core\RotatingLog.cs" Link="Core\RotatingLog.cs" />
+    <Compile Include="..\Core\Native.cs" Link="Core\Native.cs" />
+    <Compile Include="..\Core\ProcessUtil.cs" Link="Core\ProcessUtil.cs" />
+    <Compile Include="..\Core\AclUtil.cs" Link="Core\AclUtil.cs" />
+  </ItemGroup>
+</Project>

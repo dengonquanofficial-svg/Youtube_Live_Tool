@@ -1,16 +1,19 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <AssemblyName>LiveView</AssemblyName>
-    <RootNamespace>LiveTool.View</RootNamespace>
+    <AssemblyName>Uninstall</AssemblyName>
+    <RootNamespace>LiveTool.Uninstall</RootNamespace>
     <ApplicationManifest>..\app.manifest</ApplicationManifest>
     <ApplicationIcon>..\app.ico</ApplicationIcon>
-    <AssemblyTitle>Youtube Live Tool - cửa sổ luồng</AssemblyTitle>
+    <AssemblyTitle>Gỡ cài đặt Youtube Live Tool</AssemblyTitle>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.ServiceProcess" />
     <Compile Include="..\Core\*.cs" LinkBase="Core" />
     <Compile Include="..\Ui\*.cs" LinkBase="Ui" />
+    <Compile Include="..\LiveTool\Bootstrap.cs" Link="Shared\Bootstrap.cs" />
+    <Compile Include="..\LiveTool\Services.cs" Link="Shared\Services.cs" />
   </ItemGroup>
 </Project>

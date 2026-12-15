@@ -10,13 +10,18 @@ using LiveTool.Core;
 namespace LiveTool.Ui
 {
     /// <summary>
-    /// Quản lý danh sách video của một luồng: chọn chế độ, thêm file từ thư mục bất kỳ
-    /// (liên kết cứng / sao chép / di chuyển), thêm từ Google Drive, sắp xếp, kiểm tra, chuẩn hoá.
-    /// Chỉ sửa StreamConfig trong bộ nhớ; nơi gọi chịu trách nhiệm lưu.
+    /// Quản lý danh sách video của một luồng: hỗ trợ hoãn thao tác xoá file gốc khi Di chuyển trong hộp thoại Thêm luồng (DeferMove),
+    /// kiểm tra bằng ffmpeg.exe (không cần ffprobe), và chuẩn hoá an toàn.
     /// </summary>
     public class VideoListEditor : CardPanel
     {
         public static readonly string[] VideoExtensions = { ".mp4", ".mkv", ".mov", ".flv", ".ts", ".m4v", ".avi", ".webm" };
+
+        struct DeferredMoveItem
+        {
+            public string SourcePath;
+            public string DestFileName;
+        }
 
         readonly StreamPaths _paths;
         readonly StreamConfig _cfg;
@@ -25,15 +30,19 @@ namespace LiveTool.Ui
         readonly FlatListView _list;
         readonly Label _summary;
         readonly FluentButton _up, _down, _remove, _normalize;
+        readonly List<DeferredMoveItem> _deferredMoves = new List<DeferredMoveItem>();
+
         public readonly List<string> PendingDeletes = new List<string>();
+        /// <summary>Nếu bật (trong hộp thoại Thêm luồng), chế độ Di chuyển sẽ chỉ xoá file gốc khi bấm Tạo luồng thành công.</summary>
+        public bool DeferMove { get; set; }
         public event EventHandler Changed;
+        public event Action<bool> BusyChanged;
 
         public VideoListEditor(StreamPaths paths, StreamConfig cfg)
         {
             _paths = paths;
             _cfg = cfg;
 
-            // --- Hàng trên: Xáo ngẫu nhiên bên trái; Google Drive và + Thêm video căn phải ---
             _shuffle = new FlatCheck("Xáo ngẫu nhiên") { Checked = cfg.Shuffle };
             UiKit.Hint(_shuffle, "Có từ 2 video: mỗi vòng phát theo thứ tự ngẫu nhiên khác nhau.\n1 video thì luôn lặp video đó; nhiều video thì phát hết lượt rồi lặp lại, không ngắt kết nối.");
             _shuffle.CheckedChanged += (s, e) => { if (_loadingShuffle) return; _cfg.Shuffle = _shuffle.Checked; RefreshList(); RaiseChanged(); };
@@ -76,8 +85,8 @@ namespace LiveTool.Ui
             _normalize = new FluentButton("Chuẩn hoá", ButtonKind.Secondary);
             UiKit.Hint(_up, "Đưa video lên trên (hoặc kéo thả trong danh sách).");
             UiKit.Hint(_down, "Đưa video xuống dưới.");
-            UiKit.Hint(_remove, "Bỏ video khỏi luồng (xoá bản trong thư mục luồng, file gốc vẫn còn).");
-            UiKit.Hint(recheck, "Đọc lại thông số mọi video bằng ffprobe.");
+            UiKit.Hint(_remove, "Bỏ video khỏi luồng.");
+            UiKit.Hint(recheck, "Đọc lại thông số mọi video bằng ffmpeg.");
             UiKit.Hint(_normalize, "Chuyển mã một lần các video chưa đạt (H.264, keyframe 2 giây, AAC, cùng độ phân giải với video đầu). Sau đó luồng chỉ copy, CPU rất thấp.");
             _up.Click += (s, e) => MoveSelected(-1);
             _down.Click += (s, e) => MoveSelected(1);
@@ -86,9 +95,8 @@ namespace LiveTool.Ui
             _normalize.Click += (s, e) => NormalizeBad();
             _summary = UiKit.Text("", Theme.Small, Theme.SubText);
             UiKit.Hint(_summary, "Rê chuột lên từng video để xem chi tiết lưu ý.");
-            _summary.Margin = new Padding(8, 8, 0, 0);
-            Add(UiKit.ButtonRow(false, _up, _down, _remove, recheck, _normalize, _summary));
             _summary.Margin = new Padding(6, 8, 0, 0);
+            Add(UiKit.ButtonRow(false, _up, _down, _remove, recheck, _normalize, _summary));
 
             RefreshList();
         }
@@ -115,13 +123,12 @@ namespace LiveTool.Ui
             for (int i = 0; i < _cfg.Videos.Count; i++)
             {
                 var v = _cfg.Videos[i];
-                bool used = true;
                 var it = new ListViewItem(new[] {
                     (i + 1).ToString(),
                     v.File,
                     string.IsNullOrEmpty(v.Info) ? "(chưa kiểm tra)" : v.Info,
                     string.IsNullOrEmpty(v.Info) ? "" : v.IssueCount == 0 ? "✓ Tốt" : (v.Critical ? "✕ " : "⚠ ") + (v.IssueCount > 1 ? v.IssueCount + " lưu ý: " : "") + v.FirstIssue });
-                it.ForeColor = !used ? Theme.Disabled : v.Critical ? Theme.Danger : v.IssueCount > 0 ? Theme.Yellow : Theme.Text;
+                it.ForeColor = v.Critical ? Theme.Danger : v.IssueCount > 0 ? Theme.Yellow : Theme.Text;
                 it.Tag = v;
                 if (!string.IsNullOrEmpty(v.Issues)) it.ToolTipText = "• " + v.Issues.Replace("\n", "\n• ");
                 _list.Items.Add(it);
@@ -130,8 +137,7 @@ namespace LiveTool.Ui
             UpdateButtons();
             int bad = _cfg.ActiveVideos().Count(v => !v.Ok);
             double total = _cfg.ActiveVideos().Sum(v => v.DurationSec);
-            var parts = new List<string>();
-            parts.Add(_cfg.Videos.Count + " video");
+            var parts = new List<string> { _cfg.Videos.Count + " video" };
             if (total > 0) parts.Add(ProcessUtil.FormatDuration(TimeSpan.FromSeconds(total)) + "/vòng");
 
             _loadingShuffle = true;
@@ -169,28 +175,43 @@ namespace LiveTool.Ui
         {
             if (_list.SelectedIndices.Count == 0) return;
             var v = _cfg.Videos[_list.SelectedIndices[0]];
+            string im = RootSettings.Load(_paths.DataDir).ImportMethod;
+            string note = (im == "move" && !DeferMove)
+                ? "Bản trong thư mục luồng sẽ bị xoá vĩnh viễn (nếu thêm bằng chế độ Di chuyển, không còn bản gốc bên ngoài)."
+                : "Bản trong thư mục luồng sẽ bị xoá; file gốc ở thư mục khác (nếu thêm bằng Sao chép / Liên kết cứng) vẫn còn.";
             if (!FluentDialog.Confirm(FindForm(), "Bỏ video khỏi luồng?",
                 "Bỏ \"" + v.File + "\" khỏi danh sách phát.",
-                "File gốc ở thư mục khác vẫn còn.",
+                note,
                 "Bỏ khỏi luồng", true)) return;
             _cfg.Videos.Remove(v);
+            _deferredMoves.RemoveAll(m => string.Equals(m.DestFileName, v.File, StringComparison.OrdinalIgnoreCase));
             PendingDeletes.Add(v.File);
             RefreshList();
             RaiseChanged();
         }
 
-        /// <summary>Xoá thật các file đã bỏ khỏi danh sách (gọi sau khi lưu config). Bỏ qua file đang được dùng.</summary>
         public void CommitDeletes()
         {
             foreach (var f in PendingDeletes.ToArray())
             {
                 if (_cfg.Videos.Any(v => string.Equals(v.File, f, StringComparison.OrdinalIgnoreCase))) { PendingDeletes.Remove(f); continue; }
                 try { var p = _paths.VideoPath(f); if (File.Exists(p)) File.Delete(p); PendingDeletes.Remove(f); }
-                catch { /* đang được ffmpeg dùng: để lần lưu sau */ }
+                catch { }
             }
         }
 
-        // ---------------- Thêm file ----------------
+        /// <summary>Xoá file gốc cho các video nhập bằng chế độ Di chuyển sau khi Tạo luồng thành công.</summary>
+        public void CommitDeferredMoves()
+        {
+            foreach (var m in _deferredMoves)
+            {
+                if (!_cfg.Videos.Any(v => string.Equals(v.File, m.DestFileName, StringComparison.OrdinalIgnoreCase))) continue;
+                try { if (File.Exists(m.SourcePath)) File.Delete(m.SourcePath); } catch { }
+            }
+            _deferredMoves.Clear();
+        }
+
+        public int DeferredMoveCount { get { return _deferredMoves.Count; } }
 
         void AddFromDialog()
         {
@@ -208,12 +229,16 @@ namespace LiveTool.Ui
 
         public void ImportFiles(string[] files)
         {
-            var im = RootSettings.Load(_paths.RootDir).ImportMethod;
+            var im = RootSettings.Load(_paths.DataDir).ImportMethod;
             var method = im == "auto" ? ImportMethod.Auto : im == "move" ? ImportMethod.Move : ImportMethod.Copy;
             if (method == ImportMethod.Move && !FluentDialog.Confirm(FindForm(), "Di chuyển file?",
-                "Các file đã chọn sẽ được chuyển hẳn vào thư mục của luồng và không còn ở vị trí cũ.", null, "Di chuyển", false)) return;
+                DeferMove
+                    ? "Các file đã chọn sẽ được chuyển vào thư mục luồng sau khi bạn bấm Tạo luồng (Huỷ thì file gốc vẫn còn)."
+                    : "Các file đã chọn sẽ được chuyển hẳn vào thư mục của luồng và không còn ở vị trí cũ.",
+                null, "Di chuyển", false)) return;
+
+            var importMethod = (DeferMove && method == ImportMethod.Move) ? ImportMethod.Auto : method;
             var added = new List<VideoItem>();
-            var notes = new List<string>();
             bool cancelled;
             var err = ProgressDialog.Run(FindForm(), "Đưa video vào luồng", (dlg, ct) =>
             {
@@ -224,8 +249,9 @@ namespace LiveTool.Ui
                     var label = "(" + (i + 1) + "/" + files.Length + ") " + Path.GetFileName(src);
                     dlg.Report(label, 0);
                     string used;
-                    var name = VideoImporter.Import(src, _paths.VideosDir, method, pct => dlg.Report(null, pct), ct, out used);
-                    notes.Add(Path.GetFileName(src) + ": " + used);
+                    var name = VideoImporter.Import(src, _paths.VideosDir, importMethod, pct => dlg.Report(null, pct), ct, out used);
+                    if (DeferMove && method == ImportMethod.Move)
+                        _deferredMoves.Add(new DeferredMoveItem { SourcePath = src, DestFileName = name });
                     added.Add(new VideoItem { File = name });
                 }
                 ProbeItems(dlg, added, ct);
@@ -239,14 +265,13 @@ namespace LiveTool.Ui
 
         void ProbeItems(ProgressDialog dlg, List<VideoItem> items, CancellationToken ct)
         {
-            // Ở chế độ playlist, so khớp thông số với video đầu tiên của danh sách.
             bool playlist = true;
             var first = _cfg.Videos.Count > 0 ? _cfg.Videos[0] : (items.Count > 0 ? items[0] : null);
             ProbeResult reference = null;
             if (playlist && first != null)
             {
                 dlg.Report("Kiểm tra " + first.File + "...", -1);
-                reference = MediaProbe.Probe(_paths.FfprobeExe, _paths.VideoPath(first.File), null);
+                reference = MediaProbe.Probe(_paths.FfmpegExe, _paths.VideoPath(first.File), null);
                 if (items.Contains(first)) Apply(first, reference);
             }
             foreach (var v in items)
@@ -254,7 +279,7 @@ namespace LiveTool.Ui
                 ct.ThrowIfCancellationRequested();
                 if (reference != null && v == first) continue;
                 dlg.Report("Kiểm tra " + v.File + "...", -1);
-                Apply(v, MediaProbe.Probe(_paths.FfprobeExe, _paths.VideoPath(v.File), playlist ? reference : null));
+                Apply(v, MediaProbe.Probe(_paths.FfmpegExe, _paths.VideoPath(v.File), playlist ? reference : null));
             }
         }
 
@@ -279,7 +304,7 @@ namespace LiveTool.Ui
                 {
                     ct.ThrowIfCancellationRequested();
                     dlg.Report("(" + (i + 1) + "/" + items.Count + ") " + items[i].File, (i * 100) / items.Count);
-                    var r = MediaProbe.Probe(_paths.FfprobeExe, _paths.VideoPath(items[i].File), playlist && i > 0 ? reference : null);
+                    var r = MediaProbe.Probe(_paths.FfmpegExe, _paths.VideoPath(items[i].File), playlist && i > 0 ? reference : null);
                     if (i == 0) reference = r;
                     Apply(items[i], r);
                 }
@@ -291,6 +316,11 @@ namespace LiveTool.Ui
 
         void NormalizeBad()
         {
+            if (ProcessUtil.IsEngineRunning(_paths))
+            {
+                FluentDialog.Info(FindForm(), "Luồng đang chạy", "Hãy dừng luồng trước khi chuẩn hoá video để tránh xung đột file đang phát.");
+                return;
+            }
             var targets = _cfg.Videos.Where(v => !string.IsNullOrEmpty(v.Info) && !v.Ok).ToList();
             if (targets.Count == 0) return;
             if (!FluentDialog.Confirm(FindForm(), "Chuẩn hoá " + targets.Count + " video?",
@@ -298,40 +328,54 @@ namespace LiveTool.Ui
                 null,
                 "Chuẩn hoá", false)) return;
 
-            // Thông số đích: theo video đầu tiên (nếu đọc được), nếu không thì 1920x1080 30fps.
             int w = 1920, h = 1080; double fps = 30;
-            var first = _cfg.Videos.Count > 0 ? MediaProbe.Probe(_paths.FfprobeExe, _paths.VideoPath(_cfg.Videos[0].File), null) : null;
-            if (first != null && first.Readable && first.Width > 0) { w = first.Width; h = first.Height; fps = first.Fps > 0 ? first.Fps : 30; }
+            var first = _cfg.Videos.Count > 0 ? MediaProbe.Probe(_paths.FfmpegExe, _paths.VideoPath(_cfg.Videos[0].File), null) : null;
+            if (first != null && first.Readable && first.Width > 0 && first.Height > 0)
+            {
+                bool swap = first.RotationDegrees == 90 || first.RotationDegrees == 270;
+                w = swap ? first.Height : first.Width;
+                h = swap ? first.Width : first.Height;
+                fps = first.Fps > 0 ? first.Fps : 30;
+            }
 
             var errors = new List<string>();
-            bool cancelled;
-            var err = ProgressDialog.Run(FindForm(), "Chuẩn hoá video", (dlg, ct) =>
+            bool cancelled = false;
+            Exception err = null;
+            var bc = BusyChanged;
+            if (bc != null) bc(true);
+            try
             {
-                for (int i = 0; i < targets.Count; i++)
+                err = ProgressDialog.Run(FindForm(), "Chuẩn hoá video", (dlg, ct) =>
                 {
-                    ct.ThrowIfCancellationRequested();
-                    var v = targets[i];
-                    var label = "(" + (i + 1) + "/" + targets.Count + ") " + v.File;
-                    dlg.Report(label, 0);
-                    string e1;
-                    var outPath = Normalizer.Run(_paths.FfmpegExe, _paths.VideoPath(v.File), w, h, fps, pct => dlg.Report(label + " · " + pct + "%", pct), ct, out e1);
-                    if (outPath == null) { if (!ct.IsCancellationRequested) errors.Add(v.File + ": " + e1); continue; }
-                    v.File = Path.GetFileName(outPath);
-                    var r = MediaProbe.Probe(_paths.FfprobeExe, outPath, null);
-                    Apply(v, r);
-                }
-            }, out cancelled);
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var v = targets[i];
+                        var label = "(" + (i + 1) + "/" + targets.Count + ") " + v.File;
+                        dlg.Report(label, 0);
+                        string e1;
+                        var outPath = Normalizer.Run(_paths.FfmpegExe, _paths.VideoPath(v.File), w, h, fps, pct => dlg.Report(label + " · " + pct + "%", pct), ct, out e1);
+                        if (outPath == null) { if (!ct.IsCancellationRequested) errors.Add(v.File + ": " + e1); continue; }
+                        v.File = Path.GetFileName(outPath);
+                        var r = MediaProbe.Probe(_paths.FfmpegExe, outPath, null);
+                        Apply(v, r);
+                    }
+                }, out cancelled);
+            }
+            finally
+            {
+                if (bc != null) bc(false);
+            }
             RefreshList();
             RaiseChanged();
             if (errors.Count > 0) FluentDialog.Error(FindForm(), "Một số video chưa chuẩn hoá được", string.Join("\n", errors.ToArray()));
             else if (err != null && !(err is OperationCanceledException)) FluentDialog.Error(FindForm(), "Chuẩn hoá lỗi", err.Message);
-            // Chuẩn hoá xong thì kiểm tra lại cả danh sách để so khớp playlist.
             if (!cancelled && errors.Count == 0) ProbeAll(_cfg.Videos.ToList());
         }
 
         void AddFromDrive()
         {
-            var settings = RootSettings.Load(_paths.RootDir);
+            var settings = RootSettings.Load(_paths.DataDir);
             if (!settings.GoogleConnected)
             {
                 FluentDialog.Info(FindForm(), "Chưa kết nối Google Drive",
@@ -380,8 +424,6 @@ namespace LiveTool.Ui
             if (err != null && !(err is OperationCanceledException))
                 FluentDialog.Error(FindForm(), "Tải từ Google Drive lỗi", err.Message);
         }
-
-        // ---------------- Kéo thả ----------------
 
         void OnDragEnter(object sender, DragEventArgs e)
         {

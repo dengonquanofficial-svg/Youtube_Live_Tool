@@ -1,11 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.CompilerServices;
 using System.Windows.Forms;
 
 namespace LiveTool.Ui
 {
-    /// <summary>Xếp các control con theo chiều dọc, mỗi control rộng hết chiều ngang.</summary>
     public class StackPanel : Panel
     {
         public int Spacing = 8;
@@ -58,7 +59,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Thẻ (card) bo góc nền trắng, viền mảnh.</summary>
     public class CardPanel : StackPanel
     {
         public Color FillColor = Theme.Card;
@@ -92,7 +92,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Label tự xuống dòng theo chiều rộng được cấp.</summary>
     public class WrapLabel : Label
     {
         public WrapLabel(string text, Font font, Color color)
@@ -119,7 +118,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Một dòng cài đặt: tiêu đề (+ biểu tượng ⓘ có tooltip mô tả) bên trái, control bên phải.</summary>
     public class SettingRow : Control
     {
         public readonly Label TitleLabel;
@@ -150,7 +148,6 @@ namespace LiveTool.Ui
             if (Info != null) Info.BackColor = BackColor;
         }
 
-        /// <summary>Độ rộng cột nhãn (mọi hàng dùng chung để các ô nhập thẳng hàng).</summary>
         public static int LabelWidth = 210;
         int LabelW { get { return Theme.Scale(this, LabelWidth); } }
         int EditorW { get { return Editor == null ? 0 : Math.Min(Theme.Scale(this, EditorWidth), Math.Max(60, Width - LabelW)); } }
@@ -177,7 +174,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Biểu tượng ⓘ nhỏ: rê chuột để xem mô tả (thay cho đoạn chữ dài).</summary>
     public class InfoTip : Control
     {
         public InfoTip(string text)
@@ -202,7 +198,6 @@ namespace LiveTool.Ui
 
     public enum ButtonKind { Secondary, Primary, Danger, Subtle }
 
-    /// <summary>Nút bo góc kiểu Fluent, vẽ thủ công; vẫn là Button nên dùng được DialogResult/AcceptButton.</summary>
     public class FluentButton : Button
     {
         public ButtonKind Kind;
@@ -275,7 +270,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Chấm tròn trạng thái.</summary>
     public class StatusDot : Control
     {
         Color _color = Theme.Gray;
@@ -296,7 +290,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Công tắc bật/tắt kiểu Windows 11.</summary>
     public class ToggleSwitch : CheckBox
     {
         public ToggleSwitch()
@@ -331,15 +324,13 @@ namespace LiveTool.Ui
             int kx = Checked ? r.Right - knob - 2 : r.X + 2;
             using (var b = new SolidBrush(Color.White))
                 g.FillEllipse(b, kx, r.Y + 2, knob, knob);
-
         }
     }
 
-    /// <summary>Nút điều hướng bên trái (kiểu Settings Win11): nền xám nhạt + vạch màu nhấn khi được chọn.</summary>
     public class NavItem : Control
     {
         bool _selected, _hover;
-        public bool Selected { get { return _selected; } set { _selected = value; Invalidate(); } }
+        public bool Selected { get { return _selected; } set { if (_selected != value) { _selected = value; Invalidate(); } } }
 
         public NavItem(string text)
         {
@@ -385,27 +376,109 @@ namespace LiveTool.Ui
 
     public static class UiKit
     {
-        static ToolTip _tip;
+        sealed class HintState
+        {
+            public string Text;
+            public bool Hooked;
+            public ToolTip AttachedTip;
+        }
 
-        /// <summary>Tooltip dùng chung: mô tả dài đặt ở đây thay vì hiện trên giao diện.</summary>
+        static readonly ConditionalWeakTable<Control, HintState> Hints = new ConditionalWeakTable<Control, HintState>();
+        static readonly Dictionary<Form, ToolTip> FormTips = new Dictionary<Form, ToolTip>();
+
+        static ToolTip GetOrCreateTip(Form form)
+        {
+            ToolTip tip;
+            if (FormTips.TryGetValue(form, out tip)) return tip;
+            tip = new ToolTip { AutoPopDelay = 20000, InitialDelay = 400, ReshowDelay = 100, UseFading = false, OwnerDraw = true };
+            tip.Popup += (s, e) =>
+            {
+                var txt = tip.GetToolTip(e.AssociatedControl);
+                var sz = TextRenderer.MeasureText(txt, Theme.Small, new Size(460, 2000), TextFormatFlags.NoPrefix);
+                e.ToolTipSize = new Size(sz.Width + 18, sz.Height + 12);
+            };
+            tip.Draw += (s, e) =>
+            {
+                using (var b = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(b, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, e.ToolTipText, Theme.Small, new Rectangle(9, 6, e.Bounds.Width - 12, e.Bounds.Height - 8), Color.White, TextFormatFlags.NoPrefix);
+            };
+            FormTips[form] = tip;
+            form.Disposed += (s, e) =>
+            {
+                FormTips.Remove(form);
+                try { tip.RemoveAll(); tip.Dispose(); } catch { }
+            };
+            return tip;
+        }
+
+        static void SyncHint(Control c)
+        {
+            if (c == null || c.IsDisposed) return;
+            HintState state;
+            if (!Hints.TryGetValue(c, out state)) return;
+            var form = c.FindForm();
+            if (form == null || form.IsDisposed) return;
+            var tip = GetOrCreateTip(form);
+            if (state.AttachedTip != null && state.AttachedTip != tip)
+            {
+                try { state.AttachedTip.SetToolTip(c, null); } catch { }
+            }
+            state.AttachedTip = tip;
+            tip.SetToolTip(c, string.IsNullOrEmpty(state.Text) ? null : state.Text);
+        }
+
+        /// <summary>
+        /// Tooltip theo vòng đời từng Form (không giữ tham chiếu tĩnh gây rò rỉ bộ nhớ).
+        /// Truyền chuỗi rỗng/null sẽ xoá tooltip cũ; nếu nội dung không đổi thì bỏ qua.
+        /// </summary>
         public static void Hint(Control c, string text)
         {
-            if (string.IsNullOrEmpty(text)) return;
-            if (_tip == null)
+            if (c == null || c.IsDisposed) return;
+            var wrapped = string.IsNullOrEmpty(text) ? "" : WrapText(text, 70);
+            var state = Hints.GetOrCreateValue(c);
+            if (state.Text == wrapped && state.Hooked)
             {
-                _tip = new ToolTip { AutoPopDelay = 20000, InitialDelay = 400, ReshowDelay = 100, UseFading = false, OwnerDraw = true };
-                _tip.Popup += (s, e) =>
+                if (state.AttachedTip == null && !string.IsNullOrEmpty(wrapped)) SyncHint(c);
+                return;
+            }
+            state.Text = wrapped;
+            if (!state.Hooked)
+            {
+                state.Hooked = true;
+                c.ParentChanged += (s, e) => SyncHint((Control)s);
+                c.HandleCreated += (s, e) => SyncHint((Control)s);
+                c.Disposed += (s, e) =>
                 {
-                    var sz = TextRenderer.MeasureText(_tip.GetToolTip(e.AssociatedControl), Theme.Small, new Size(460, 2000), TextFormatFlags.NoPrefix);
-                    e.ToolTipSize = new Size(sz.Width + 18, sz.Height + 12);
-                };
-                _tip.Draw += (s, e) =>
-                {
-                    using (var b = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(b, e.Bounds);
-                    TextRenderer.DrawText(e.Graphics, e.ToolTipText, Theme.Small, new Rectangle(9, 6, e.Bounds.Width - 12, e.Bounds.Height - 8), Color.White, TextFormatFlags.NoPrefix);
+                    var ctrl = (Control)s;
+                    HintState hs;
+                    if (Hints.TryGetValue(ctrl, out hs))
+                    {
+                        if (hs.AttachedTip != null)
+                        {
+                            try { hs.AttachedTip.SetToolTip(ctrl, null); } catch { }
+                            hs.AttachedTip = null;
+                        }
+                        Hints.Remove(ctrl);
+                    }
                 };
             }
-            _tip.SetToolTip(c, WrapText(text, 70));
+            SyncHint(c);
+        }
+
+        /// <summary>Đọc nội dung tooltip hiện tại của một control (phục vụ kiểm thử).</summary>
+        public static string GetHint(Control c)
+        {
+            if (c == null || c.IsDisposed) return "";
+            HintState st;
+            if (Hints.TryGetValue(c, out st))
+            {
+                if (st.AttachedTip != null)
+                {
+                    try { return st.AttachedTip.GetToolTip(c) ?? ""; } catch { }
+                }
+                return st.Text ?? "";
+            }
+            return "";
         }
 
         static string WrapText(string text, int max)
@@ -425,7 +498,6 @@ namespace LiveTool.Ui
             return sb.ToString().TrimEnd('\n');
         }
 
-        /// <summary>Tiêu đề mục kèm biểu tượng ⓘ (mô tả trong tooltip).</summary>
         public static Control Heading(string text, string hint)
         {
             var p = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0), Padding = new Padding(0), BackColor = Color.Transparent };
@@ -440,7 +512,6 @@ namespace LiveTool.Ui
             return p;
         }
 
-        /// <summary>Nhãn ngắn một dòng.</summary>
         public static Label Text(string text, Font font, Color color)
         {
             return new Label { Text = text, Font = font, ForeColor = color, AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 6, 6, 0), BackColor = Color.Transparent };
@@ -455,7 +526,6 @@ namespace LiveTool.Ui
             return new InputBox(text, width);
         }
 
-        /// <summary>Hàng nút căn phải hoặc trái.</summary>
         public static FlowLayoutPanel ButtonRow(bool rightAlign, params Control[] buttons)
         {
             var f = new FlowLayoutPanel
@@ -476,7 +546,6 @@ namespace LiveTool.Ui
             return f;
         }
 
-        /// <summary>Trang cuộn được: trả về StackPanel bên trong để thêm nội dung.</summary>
         public static StackPanel ScrollPage(Control host, out Panel scroller)
         {
             scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Window, Padding = new Padding(0) };

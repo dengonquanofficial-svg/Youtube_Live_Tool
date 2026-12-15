@@ -10,10 +10,8 @@
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.ServiceProcess" />
     <Compile Include="..\Core\*.cs" LinkBase="Core" />
     <Compile Include="..\Ui\*.cs" LinkBase="Ui" />
-    <!-- build.ps1 đặt LiveEngine.exe, LiveView.exe, ffmpeg/ffprobe (.gz), hướng dẫn vào payload\ -->
-    <EmbeddedResource Include="payload\*" LogicalName="payload/%(Filename)%(Extension)" />
-    <None Remove="payload\**" />
   </ItemGroup>
 </Project>

@@ -3,12 +3,17 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>LiveEngine</AssemblyName>
     <RootNamespace>LiveTool.Engine</RootNamespace>
+    <PlatformTarget>x86</PlatformTarget>
+    <Prefer32Bit>true</Prefer32Bit>
     <ApplicationManifest>..\app.manifest</ApplicationManifest>
     <AssemblyTitle>Youtube Live Tool - engine luồng</AssemblyTitle>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\Core\StreamPaths.cs" Link="Core\StreamPaths.cs" />
+    <Compile Include="..\Core\VnClock.cs" Link="Core\VnClock.cs" />
+    <Compile Include="..\Core\MiniJson.cs" Link="Core\MiniJson.cs" />
     <Compile Include="..\Core\JsonFile.cs" Link="Core\JsonFile.cs" />
+    <Compile Include="..\Core\InstallConfig.cs" Link="Core\InstallConfig.cs" />
+    <Compile Include="..\Core\StreamPaths.cs" Link="Core\StreamPaths.cs" />
     <Compile Include="..\Core\Secret.cs" Link="Core\Secret.cs" />
     <Compile Include="..\Core\Schedule.cs" Link="Core\Schedule.cs" />
     <Compile Include="..\Core\Models.cs" Link="Core\Models.cs" />

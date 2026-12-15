@@ -3,40 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Runtime.Serialization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace LiveTool.Core
 {
-    [DataContract]
-    sealed class ProbeJson
-    {
-        [DataMember(Name = "streams")] public List<ProbeStream> Streams { get; set; }
-        [DataMember(Name = "format")] public ProbeFormat Format { get; set; }
-    }
-
-    [DataContract]
-    sealed class ProbeStream
-    {
-        [DataMember(Name = "codec_type")] public string CodecType { get; set; }
-        [DataMember(Name = "codec_name")] public string CodecName { get; set; }
-        [DataMember(Name = "profile")] public string Profile { get; set; }
-        [DataMember(Name = "width")] public int Width { get; set; }
-        [DataMember(Name = "height")] public int Height { get; set; }
-        [DataMember(Name = "pix_fmt")] public string PixFmt { get; set; }
-        [DataMember(Name = "r_frame_rate")] public string RFrameRate { get; set; }
-        [DataMember(Name = "avg_frame_rate")] public string AvgFrameRate { get; set; }
-        [DataMember(Name = "sample_rate")] public string SampleRate { get; set; }
-        [DataMember(Name = "channels")] public int Channels { get; set; }
-    }
-
-    [DataContract]
-    sealed class ProbeFormat
-    {
-        [DataMember(Name = "duration")] public string Duration { get; set; }
-    }
-
     /// <summary>Kết quả kiểm tra một file video.</summary>
     public sealed class ProbeResult
     {
@@ -51,6 +23,8 @@ namespace LiveTool.Core
         public int SampleRate;
         public int Channels;
         public bool HasAudio;
+        public bool HasAttachedPic;
+        public int RotationDegrees;
         public double DurationSec;
         public double MaxKeyframeGapSec;
         public List<string> Issues = new List<string>();
@@ -58,10 +32,14 @@ namespace LiveTool.Core
         public bool Critical;
         public bool Ok { get { return Readable && Issues.Count == 0; } }
 
-        /// <summary>Thông số ngắn để so sánh, ví dụ "1280x720 30fps AAC".</summary>
         public string Short
         {
-            get { return string.Format(CultureInfo.InvariantCulture, "{0}x{1} {2:0.##}fps {3}", Width, Height, Fps, HasAudio ? AudioCodec.ToUpperInvariant() + " " + (SampleRate / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + "kHz" : "không tiếng"); }
+            get
+            {
+                return string.Format(CultureInfo.InvariantCulture, "{0}x{1} {2:0.##}fps {3}",
+                    Width, Height, Fps,
+                    HasAudio ? AudioCodec.ToUpperInvariant() + " " + (SampleRate / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + "kHz" : "không tiếng");
+            }
         }
 
         public string Signature
@@ -78,26 +56,33 @@ namespace LiveTool.Core
             get
             {
                 if (!Readable) return "Không đọc được: " + Error;
-                var v = string.Format(CultureInfo.InvariantCulture, "{0}x{1} {2:0.##}fps {3}", Width, Height, Fps, VideoCodec.ToUpperInvariant() == "H264" ? "H.264" : VideoCodec);
-                var a = HasAudio ? string.Format(CultureInfo.InvariantCulture, "{0} {1:0.#}kHz", AudioCodec.ToUpperInvariant(), SampleRate / 1000.0) : "không tiếng";
-                return v + " / " + a + " · " + ProcessUtil.FormatDuration(TimeSpan.FromSeconds(DurationSec));
+                var v = string.Format(CultureInfo.InvariantCulture, "{0}x{1} {2:0.##}fps {3}",
+                    Width, Height, Fps,
+                    VideoCodec.ToUpperInvariant() == "H264" ? "H.264" : VideoCodec.ToUpperInvariant());
+                var a = HasAudio
+                    ? string.Format(CultureInfo.InvariantCulture, "{0} {1:0.#}kHz", AudioCodec.ToUpperInvariant(), SampleRate / 1000.0)
+                    : "không tiếng";
+                var safeSec = Math.Max(0, Math.Min(315360000, DurationSec));
+                return v + " / " + a + " · " + ProcessUtil.FormatDuration(TimeSpan.FromSeconds(safeSec));
             }
         }
     }
 
+    /// <summary>Phân tích thông số video thuần bằng ffmpeg.exe (không cần ffprobe.exe).</summary>
     public static class MediaProbe
     {
-        static double ParseRate(string r)
-        {
-            if (string.IsNullOrEmpty(r)) return 0;
-            var parts = r.Split('/');
-            double n, d = 1;
-            if (!double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out n)) return 0;
-            if (parts.Length > 1 && (!double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out d) || d == 0)) return 0;
-            return n / d;
-        }
+        static readonly Regex RxDuration = new Regex(@"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.Compiled);
+        static readonly Regex RxStream = new Regex(@"^\s*Stream\s+#0:\d+[^:]*:\s*(Video|Audio):\s*(.+)$", RegexOptions.Compiled);
+        static readonly Regex RxRes = new Regex(@"\b(\d{2,5})x(\d{2,5})\b", RegexOptions.Compiled);
+        static readonly Regex RxFps = new Regex(@"\b(\d+(?:\.\d+)?)\s+fps\b", RegexOptions.Compiled);
+        static readonly Regex RxTbr = new Regex(@"\b(\d+(?:\.\d+)?)\s+tbr\b", RegexOptions.Compiled);
+        static readonly Regex RxHz = new Regex(@"\b(\d+)\s+Hz\b", RegexOptions.Compiled);
+        static readonly Regex RxChannels = new Regex(@"\b(\d+)\s+channels?\b", RegexOptions.Compiled);
+        static readonly Regex RxPtsTime = new Regex(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.Compiled);
+        static readonly Regex RxDisplayRotation = new Regex(@"displaymatrix:\s*rotation\s+of\s+(-?\d+(?:\.\d+)?)\s*degrees", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        static readonly Regex RxRotateMeta = new Regex(@"^\s*rotate\s*:\s*(-?\d+)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        public static string RunCapture(string exe, string args, int timeoutMs, out int exitCode)
+        public static string RunCaptureStderr(string exe, string args, int timeoutMs, out int exitCode)
         {
             exitCode = -1;
             var psi = new ProcessStartInfo(exe, args)
@@ -112,74 +97,83 @@ namespace LiveTool.Core
             using (var p = Process.Start(psi))
             {
                 var err = new StringBuilder();
-                p.ErrorDataReceived += (s, e) => { if (e.Data != null && err.Length < 8000) err.AppendLine(e.Data); };
+                p.ErrorDataReceived += (s, e) => { if (e.Data != null && err.Length < 256 * 1024) err.AppendLine(e.Data); };
                 p.BeginErrorReadLine();
                 var outTask = p.StandardOutput.ReadToEndAsync();
                 if (!p.WaitForExit(timeoutMs))
                 {
                     try { p.Kill(); } catch { }
-                    throw new TimeoutException("ffprobe chạy quá lâu.");
+                    try { p.WaitForExit(3000); } catch { }
+                    throw new TimeoutException("ffmpeg chạy quá lâu.");
                 }
                 p.WaitForExit();
+                try { var _ = outTask.Result; } catch { }
                 exitCode = p.ExitCode;
-                var o = outTask.Result;
-                if (exitCode != 0 && string.IsNullOrWhiteSpace(o)) return "ERR:" + err.ToString();
-                return o;
+                return err.ToString();
             }
         }
 
-        /// <summary>Kiểm tra file. reference != null: so khớp thông số với video đầu playlist.</summary>
-        public static ProbeResult Probe(string ffprobe, string file, ProbeResult reference)
+        /// <summary>Kiểm tra file bằng ffmpeg.exe. reference != null: so khớp thông số với video đầu playlist.</summary>
+        public static ProbeResult Probe(string ffmpegExe, string file, ProbeResult reference)
         {
             var r = new ProbeResult();
             try
             {
-                if (!File.Exists(ffprobe)) { r.Error = "Thiếu ffprobe.exe"; return r; }
+                if (string.IsNullOrEmpty(ffmpegExe) || !File.Exists(ffmpegExe)) { r.Error = "Thiếu ffmpeg.exe"; return r; }
+                if (!File.Exists(file)) { r.Error = "Không tìm thấy file"; return r; }
                 int code;
-                var json = RunCapture(ffprobe,
-                    "-v error -show_entries format=duration:stream=codec_type,codec_name,profile,width,height,pix_fmt,r_frame_rate,avg_frame_rate,sample_rate,channels -of json " + ProcessUtil.Quote(file),
-                    60000, out code);
-                if (json.StartsWith("ERR:")) { r.Error = json.Substring(4).Trim(); return r; }
-                var pj = JsonFile.Deserialize<ProbeJson>(json);
-                if (pj == null || pj.Streams == null) { r.Error = "Không đọc được thông tin file."; return r; }
-                ProbeStream v = null, a = null;
-                foreach (var s in pj.Streams)
-                {
-                    if (s.CodecType == "video" && v == null && s.CodecName != "mjpeg" && s.CodecName != "png") v = s;
-                    if (s.CodecType == "audio" && a == null) a = s;
-                }
-                if (v == null) { r.Error = "File không có hình."; return r; }
-                r.Readable = true;
-                r.VideoCodec = v.CodecName ?? "";
-                r.Width = v.Width; r.Height = v.Height;
-                r.PixFmt = v.PixFmt ?? "";
-                var rf = ParseRate(v.RFrameRate);
-                var af = ParseRate(v.AvgFrameRate);
-                r.Fps = af > 0 ? af : rf;
-                r.VariableFps = rf > 0 && af > 0 && Math.Abs(rf - af) / rf > 0.01;
-                if (a != null)
-                {
-                    r.HasAudio = true;
-                    r.AudioCodec = a.CodecName ?? "";
-                    int sr; int.TryParse(a.SampleRate ?? "0", out sr);
-                    r.SampleRate = sr;
-                    r.Channels = a.Channels;
-                }
-                double dur;
-                if (pj.Format != null && double.TryParse(pj.Format.Duration ?? "", NumberStyles.Float, CultureInfo.InvariantCulture, out dur)) r.DurationSec = dur;
-
-                r.MaxKeyframeGapSec = KeyframeGap(ffprobe, file, r.DurationSec);
+                var stderr = RunCaptureStderr(ffmpegExe, "-hide_banner -nostdin -i " + ProcessUtil.Quote(file), 30000, out code);
+                ParseProbeOutput(stderr, r);
+                if (!r.Readable) return r;
 
                 var rules = VideoRules.Current ?? new VideoRules();
-                // Không phát được qua RTMP/FLV khi chỉ copy: luôn báo (nghiêm trọng).
-                if (r.VideoCodec != "h264") { r.Critical = true; r.Issues.Add("Hình dạng " + r.VideoCodec.ToUpperInvariant() + ": YouTube RTMP chỉ nhận H.264. Bấm Chuẩn hoá trước khi phát."); }
-                if (r.HasAudio && r.AudioCodec != "aac" && r.AudioCodec != "mp3") { r.Critical = true; r.Issues.Add("Tiếng dạng " + r.AudioCodec.ToUpperInvariant() + ": RTMP chỉ nhận AAC hoặc MP3. Bấm Chuẩn hoá trước khi phát."); }
-                if (r.PixFmt != "yuv420p" && r.PixFmt.Length > 0) r.Issues.Add("Màu " + r.PixFmt + " (không phải 8-bit thường): YouTube có thể hiển thị sai màu.");
-                // Theo quy tắc trong Cài đặt chung.
+                if (rules.MaxKeyframeSec > 0)
+                    r.MaxKeyframeGapSec = KeyframeGap(ffmpegExe, file, r.DurationSec);
+
+                if (!string.Equals(r.VideoCodec, "h264", StringComparison.OrdinalIgnoreCase))
+                {
+                    r.Critical = true;
+                    r.Issues.Add("Hình dạng " + r.VideoCodec.ToUpperInvariant() + ": YouTube RTMP chỉ nhận H.264. Bấm Chuẩn hoá trước khi phát.");
+                }
+                if (r.RotationDegrees != 0)
+                {
+                    r.Critical = true;
+                    r.Issues.Add("Video có cờ xoay " + r.RotationDegrees + "° (quay điện thoại): đẩy trực tiếp lên FLV/YouTube sẽ bị xoay sai chiều. Bấm Chuẩn hoá trước khi phát.");
+                }
+                if (r.HasAudio && !string.Equals(r.AudioCodec, "aac", StringComparison.OrdinalIgnoreCase) && !string.Equals(r.AudioCodec, "mp3", StringComparison.OrdinalIgnoreCase))
+                {
+                    r.Critical = true;
+                    r.Issues.Add("Tiếng dạng " + r.AudioCodec.ToUpperInvariant() + ": RTMP chỉ nhận AAC hoặc MP3. Bấm Chuẩn hoá trước khi phát.");
+                }
+                if (IsHighBitDepthPixFmt(r.PixFmt))
+                {
+                    r.Critical = true;
+                    r.Issues.Add("Màu " + r.PixFmt + " (10-bit+): YouTube RTMP H.264 yêu cầu 8-bit (yuv420p). Bấm Chuẩn hoá trước khi phát.");
+                }
+                else if (r.PixFmt != "yuv420p" && r.PixFmt.Length > 0)
+                    r.Issues.Add("Màu " + r.PixFmt + " (không phải 8-bit thường): YouTube có thể hiển thị sai màu.");
+
                 if (rules.MaxKeyframeSec > 0 && r.MaxKeyframeGapSec > rules.MaxKeyframeSec + 0.1)
                     r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Keyframe cách {0:0.#} giây (quy định ≤ {1}): YouTube có thể báo chất lượng kém.", r.MaxKeyframeGapSec, rules.MaxKeyframeSec));
-                if (rules.WarnVariableFps && r.VariableFps) r.Issues.Add("Số khung hình mỗi giây không đều: có thể giật nhẹ.");
-                if (rules.WarnNoAudio && !r.HasAudio) r.Issues.Add("Video không có tiếng.");
+                if (rules.WarnVariableFps && r.VariableFps)
+                    r.Issues.Add("Số khung hình mỗi giây không đều: có thể giật nhẹ.");
+                if (rules.WarnNoAudio && !r.HasAudio)
+                {
+                    r.Critical = true;
+                    r.Issues.Add("Video không có tiếng: YouTube Live yêu cầu phải có âm thanh. Bấm Chuẩn hoá để tự thêm track tiếng chuẩn AAC.");
+                }
+                if (r.HasAudio && r.Channels > 2)
+                    r.Issues.Add("Âm thanh " + r.Channels + " kênh: YouTube Live ổn định nhất với Stereo (2 kênh). Nên bấm Chuẩn hoá.");
+                if (r.HasAudio && string.Equals(r.AudioCodec, "mp3", StringComparison.OrdinalIgnoreCase) &&
+                    r.SampleRate > 0 && r.SampleRate != 44100 && r.SampleRate != 22050 && r.SampleRate != 11025)
+                {
+                    r.Critical = true;
+                    r.Issues.Add("Tiếng MP3 " + r.SampleRate + " Hz không tương thích chuẩn FLV/RTMP. Bấm Chuẩn hoá sang AAC 44.1kHz.");
+                }
+                else if (r.HasAudio && r.SampleRate > 0 && r.SampleRate != 44100 && r.SampleRate != 48000)
+                {
+                    r.Issues.Add("Tần số âm thanh " + r.SampleRate + " Hz (YouTube khuyến nghị 44.1 hoặc 48 kHz). Nên bấm Chuẩn hoá.");
+                }
                 if (rules.MinDurationSec > 0 && r.DurationSec < rules.MinDurationSec)
                     r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Dài {0:0} giây, ngắn hơn mức tối thiểu {1} giây.", r.DurationSec, rules.MinDurationSec));
                 if (rules.WarnPlaylistMismatch && reference != null && reference.Readable && r.Signature != reference.Signature)
@@ -193,30 +187,248 @@ namespace LiveTool.Core
             return r;
         }
 
-        static double KeyframeGap(string ffprobe, string file, double duration)
+        public static void ParseProbeOutput(string stderr, ProbeResult r)
+        {
+            if (string.IsNullOrEmpty(stderr)) { r.Error = "ffmpeg không trả về thông tin."; return; }
+
+            bool foundVideo = false;
+            bool inPrimaryVideo = false;
+            bool foundAudio = false;
+            string lastErr = "";
+
+            foreach (var raw in stderr.Split('\n'))
+            {
+                var line = raw.TrimEnd('\r');
+                var mDur = RxDuration.Match(line);
+                if (mDur.Success)
+                {
+                    double hh, mm, ss;
+                    if (double.TryParse(mDur.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out hh) &&
+                        double.TryParse(mDur.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out mm) &&
+                        double.TryParse(mDur.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out ss))
+                    {
+                        double sec = hh * 3600.0 + mm * 60.0 + ss;
+                        if (sec >= 0 && sec <= 315360000) r.DurationSec = sec;
+                    }
+                    continue;
+                }
+
+                var mStream = RxStream.Match(line);
+                if (mStream.Success)
+                {
+                    inPrimaryVideo = false;
+                    var kind = mStream.Groups[1].Value;
+                    var body = mStream.Groups[2].Value;
+                    if (kind == "Video")
+                    {
+                        // Bỏ qua ảnh bìa có gắn cờ (attached pic) vì lệnh phát dùng -map 0:V:0 sẽ tự bỏ qua nó.
+                        // Ngược lại, nếu mjpeg/png KHÔNG có cờ (attached pic), vẫn giữ để cảnh báo Critical!
+                        if (body.IndexOf("(attached pic)", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            r.HasAttachedPic = true;
+                            continue;
+                        }
+                        if (!foundVideo)
+                        {
+                            foundVideo = true;
+                            inPrimaryVideo = true;
+                            ParseVideoBody(body, r);
+                        }
+                    }
+                    else if (kind == "Audio" && !foundAudio)
+                    {
+                        foundAudio = true;
+                        r.HasAudio = true;
+                        ParseAudioBody(body, r);
+                    }
+                    continue;
+                }
+
+                if (inPrimaryVideo && r.RotationDegrees == 0)
+                {
+                    var mDisp = RxDisplayRotation.Match(line);
+                    if (mDisp.Success)
+                    {
+                        double deg;
+                        if (double.TryParse(mDisp.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out deg))
+                        {
+                            int normDeg = ((int)Math.Round(deg) % 360 + 360) % 360;
+                            if (normDeg != 0) r.RotationDegrees = normDeg;
+                        }
+                    }
+                    else
+                    {
+                        var mRot = RxRotateMeta.Match(line);
+                        if (mRot.Success)
+                        {
+                            int deg;
+                            if (int.TryParse(mRot.Groups[1].Value, out deg))
+                            {
+                                int normDeg = (deg % 360 + 360) % 360;
+                                if (normDeg != 0) r.RotationDegrees = normDeg;
+                            }
+                        }
+                    }
+                }
+
+                var t = line.Trim();
+                if (t.Length > 0 && !t.StartsWith("At least one output", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("Input #", StringComparison.OrdinalIgnoreCase) && !t.StartsWith("Metadata:", StringComparison.OrdinalIgnoreCase))
+                    lastErr = t;
+            }
+
+            if (!foundVideo)
+            {
+                r.Readable = false;
+                r.Error = string.IsNullOrEmpty(lastErr) ? "File không có hình." : lastErr;
+                return;
+            }
+            r.Readable = true;
+        }
+
+        static bool IsHighBitDepthPixFmt(string pixFmt)
+        {
+            if (string.IsNullOrEmpty(pixFmt)) return false;
+            var p = pixFmt.ToLowerInvariant();
+            return p.Contains("10le") || p.Contains("10be") ||
+                   p.Contains("12le") || p.Contains("12be") ||
+                   p.Contains("14le") || p.Contains("14be") ||
+                   p.Contains("16le") || p.Contains("16be") ||
+                   p.StartsWith("p010", StringComparison.Ordinal) ||
+                   p.StartsWith("p016", StringComparison.Ordinal);
+        }
+
+        static List<string> SplitTopLevelCommas(string s)
+        {
+            var parts = new List<string>();
+            int par = 0, brk = 0, start = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '(') par++;
+                else if (c == ')' && par > 0) par--;
+                else if (c == '[') brk++;
+                else if (c == ']' && brk > 0) brk--;
+                else if (c == ',' && par == 0 && brk == 0)
+                {
+                    parts.Add(s.Substring(start, i - start).Trim());
+                    start = i + 1;
+                }
+            }
+            parts.Add(s.Substring(start).Trim());
+            return parts;
+        }
+
+        static string FirstToken(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return "";
+            s = s.Trim();
+            int end = 0;
+            while (end < s.Length && !char.IsWhiteSpace(s[end]) && s[end] != '(') end++;
+            return s.Substring(0, end).ToLowerInvariant();
+        }
+
+        static void ParseVideoBody(string body, ProbeResult r)
+        {
+            var parts = SplitTopLevelCommas(body);
+            if (parts.Count == 0) return;
+            r.VideoCodec = FirstToken(parts[0]);
+
+            double fpsVal = 0, tbrVal = 0;
+            for (int i = 1; i < parts.Count; i++)
+            {
+                var p = parts[i];
+                var mRes = RxRes.Match(p);
+                if (mRes.Success && r.Width == 0)
+                {
+                    int w, h;
+                    if (int.TryParse(mRes.Groups[1].Value, out w) && int.TryParse(mRes.Groups[2].Value, out h))
+                    {
+                        r.Width = w;
+                        r.Height = h;
+                    }
+                    continue;
+                }
+                var mFps = RxFps.Match(p);
+                if (mFps.Success)
+                {
+                    double.TryParse(mFps.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out fpsVal);
+                    continue;
+                }
+                var mTbr = RxTbr.Match(p);
+                if (mTbr.Success)
+                {
+                    double.TryParse(mTbr.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out tbrVal);
+                    continue;
+                }
+                if (i == 1 && string.IsNullOrEmpty(r.PixFmt) && p.Length > 0 && !char.IsDigit(p[0]))
+                {
+                    r.PixFmt = FirstToken(p);
+                }
+            }
+            r.Fps = fpsVal > 0 ? fpsVal : tbrVal;
+            r.VariableFps = fpsVal > 0 && tbrVal > 0 && Math.Abs(tbrVal - fpsVal) / Math.Max(fpsVal, tbrVal) > 0.01;
+        }
+
+        static void ParseAudioBody(string body, ProbeResult r)
+        {
+            var parts = SplitTopLevelCommas(body);
+            if (parts.Count == 0) return;
+            r.AudioCodec = FirstToken(parts[0]);
+
+            for (int i = 1; i < parts.Count; i++)
+            {
+                var p = parts[i];
+                var mHz = RxHz.Match(p);
+                if (mHz.Success)
+                {
+                    int sr;
+                    if (int.TryParse(mHz.Groups[1].Value, out sr)) r.SampleRate = sr;
+                    continue;
+                }
+                if (r.Channels == 0)
+                {
+                    var lower = p.ToLowerInvariant();
+                    if (lower.StartsWith("mono")) r.Channels = 1;
+                    else if (lower.StartsWith("stereo")) r.Channels = 2;
+                    else if (lower.StartsWith("2.1")) r.Channels = 3;
+                    else if (lower.StartsWith("quad")) r.Channels = 4;
+                    else if (lower.StartsWith("5.1")) r.Channels = 6;
+                    else if (lower.StartsWith("7.1")) r.Channels = 8;
+                    else
+                    {
+                        var mCh = RxChannels.Match(lower);
+                        if (mCh.Success)
+                        {
+                            int ch;
+                            if (int.TryParse(mCh.Groups[1].Value, out ch)) r.Channels = ch;
+                        }
+                    }
+                }
+            }
+        }
+
+        static double KeyframeGap(string ffmpegExe, string file, double duration)
         {
             try
             {
                 int code;
-                var csv = RunCapture(ffprobe,
-                    "-v error -select_streams v:0 -read_intervals %+40 -show_entries packet=pts_time,flags -of csv=p=0 " + ProcessUtil.Quote(file),
+                var stderr = RunCaptureStderr(ffmpegExe,
+                    "-hide_banner -nostdin -skip_frame nokey -t 30 -i " + ProcessUtil.Quote(file) + " -map 0:V:0 -vf showinfo -an -sn -f null -",
                     60000, out code);
-                if (csv.StartsWith("ERR:")) return 0;
                 var keys = new List<double>();
-                foreach (var line in csv.Split('\n'))
+                foreach (Match m in RxPtsTime.Matches(stderr))
                 {
-                    var parts = line.Trim().Split(',');
-                    if (parts.Length < 2 || parts[1].IndexOf('K') < 0) continue;
                     double t;
-                    if (double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out t)) keys.Add(t);
+                    if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out t))
+                        keys.Add(t);
                 }
                 if (keys.Count == 0) return 999;
                 keys.Sort();
-                double window = Math.Min(40, duration > 0 ? duration : 40);
-                // Chỉ có 1 keyframe trong cửa sổ quét → khoảng cách ít nhất bằng cả cửa sổ.
-                if (keys.Count == 1) return window;
-                double max = 0;
+                double window = Math.Min(30.0, duration > 0 ? duration : 30.0);
+                double max = Math.Max(0.0, keys[0]);
                 for (int i = 1; i < keys.Count; i++) max = Math.Max(max, keys[i] - keys[i - 1]);
+                if (window > keys[keys.Count - 1])
+                    max = Math.Max(max, window - keys[keys.Count - 1]);
                 return max;
             }
             catch { return 0; }
@@ -239,7 +451,7 @@ namespace LiveTool.Core
 
         /// <summary>
         /// Chuyển mã file theo thông số đích. Trả về đường dẫn file mới (.mp4) khi thành công.
-        /// progress nhận 0..100. Chạy ở mức ưu tiên thấp, giới hạn 2 luồng CPU.
+        /// Dùng -map 0:V:0 để bỏ ảnh bìa, gắn KillOnCloseJob và chỉ thay/xoá file gốc sau khi thành công.
         /// </summary>
         public static string Run(string ffmpeg, string input, int width, int height, double fps, Action<int> progress, CancellationToken ct, out string error)
         {
@@ -250,23 +462,39 @@ namespace LiveTool.Core
             int br = BitrateFor(height, ifps);
             var dir = Path.GetDirectoryName(input);
             var baseName = Path.GetFileNameWithoutExtension(input);
-            var tmp = Path.Combine(dir, baseName + ".chuanhoa.tmp.mp4");
-            var final = Path.Combine(dir, baseName + ".mp4");
+            var ext = Path.GetExtension(input) ?? "";
+            var tmp = Path.Combine(dir, baseName + ".chuanhoa." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp.mp4");
+
+            bool inputIsMp4 = string.Equals(ext, ".mp4", StringComparison.OrdinalIgnoreCase);
+            string final;
+            if (inputIsMp4)
+            {
+                final = input;
+            }
+            else
+            {
+                var candidate = Path.Combine(dir, baseName + ".mp4");
+                if (File.Exists(candidate))
+                    candidate = Path.Combine(dir, VideoImporter.UniqueName(dir, baseName + ".mp4"));
+                final = candidate;
+            }
 
             double duration = 0;
-            var probe = MediaProbe.Probe(Path.Combine(Path.GetDirectoryName(ffmpeg), "ffprobe.exe"), input, null);
+            var probe = MediaProbe.Probe(ffmpeg, input, null);
             if (probe.Readable) duration = probe.DurationSec;
             bool addSilence = probe.Readable && !probe.HasAudio;
 
             var sb = new StringBuilder();
             sb.Append("-hide_banner -nostdin -y -loglevel error -i ").Append(ProcessUtil.Quote(input));
             if (addSilence) sb.Append(" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100");
-            sb.Append(" -map 0:v:0 ").Append(addSilence ? "-map 1:a:0 -shortest" : "-map 0:a:0?");
+            sb.Append(" -map 0:V:0 ").Append(addSilence ? "-map 1:a:0 -shortest" : "-map 0:a:0 -af \"aresample=44100:async=1:first_pts=0,apad\" -shortest");
             sb.AppendFormat(CultureInfo.InvariantCulture,
                 " -vf \"scale={0}:{1}:force_original_aspect_ratio=decrease,pad={0}:{1}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={2}\"", width, height, ifps);
             sb.AppendFormat(CultureInfo.InvariantCulture,
-                " -c:v libx264 -preset veryfast -profile:v high -pix_fmt yuv420p -g {0} -keyint_min {0} -sc_threshold 0 -b:v {1}k -maxrate {1}k -bufsize {2}k",
+                " -c:v libx264 -preset veryfast -profile:v high -bf 2 -fps_mode cfr -pix_fmt yuv420p -g {0} -keyint_min {0} -sc_threshold 0 -b:v {1}k -maxrate {1}k -bufsize {2}k -x264-params nal-hrd=cbr:force-cfr=1",
                 ifps * 2, br, br * 2);
+            if (height >= 720)
+                sb.Append(" -colorspace bt709 -color_primaries bt709 -color_trc bt709");
             sb.Append(" -c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart -threads 2 -progress pipe:1 -nostats ");
             sb.Append(ProcessUtil.Quote(tmp));
 
@@ -280,8 +508,10 @@ namespace LiveTool.Core
             var errText = new StringBuilder();
             try
             {
+                using (var job = new KillOnCloseJob())
                 using (var p = Process.Start(psi))
                 {
+                    job.Assign(p);
                     try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
                     p.ErrorDataReceived += (s, e) => { if (e.Data != null && errText.Length < 4000) errText.AppendLine(e.Data); };
                     p.OutputDataReceived += (s, e) =>
@@ -315,10 +545,17 @@ namespace LiveTool.Core
                         return null;
                     }
                 }
-                // Thay file gốc trong thư mục luồng (nếu là hardlink thì file nguồn bên ngoài không bị ảnh hưởng).
-                File.Delete(input);
-                if (File.Exists(final)) File.Delete(final);
-                File.Move(tmp, final);
+
+                // Thay thế an toàn: không bao giờ xoá file gốc trước khi đưa file mới vào đích thành công.
+                if (inputIsMp4)
+                {
+                    File.Replace(tmp, final, null, true);
+                }
+                else
+                {
+                    File.Move(tmp, final);
+                    TryDelete(input);
+                }
                 if (progress != null) progress(100);
                 return final;
             }

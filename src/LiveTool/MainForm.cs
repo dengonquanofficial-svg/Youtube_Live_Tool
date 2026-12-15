@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using LiveTool.Core;
 using LiveTool.Ui;
@@ -9,52 +11,75 @@ using LiveTool.Ui;
 namespace LiveTool.Manager
 {
     /// <summary>
-    /// Màn chính: bảng trạng thái các luồng, thêm luồng, xoá luồng đã dừng, mở cửa sổ từng luồng.
-    /// Không có thao tác hàng loạt, không có nút bắt đầu/dừng, không chạy ngầm ở khay.
+    /// Màn chính hợp nhất v2.0:
+    /// quản lý bảng luồng + tối đa 30 cửa sổ pop-up nhỏ (StreamPopupForm) trong cùng 1 tiến trình UI.
+    /// Quét nền bất đồng bộ mỗi 2 giây; đóng hẳn UI không ảnh hưởng bất kỳ LiveEngine nào đang phát.
     /// </summary>
-    sealed class MainForm : Form
+    public sealed class MainForm : Form
     {
-        readonly string _root;
+        public const int MaxPopups = 30;
+
+        readonly string _appDir;
+        readonly string _dataDir;
         readonly StackPanel _page;
-        readonly Label _summary;
+        readonly Label _summary, _clockLabel;
         readonly CardPanel _binBanner, _recoveryBanner;
         readonly WrapLabel _binText;
         readonly StreamTable _table;
-        readonly Timer _timer;
+        readonly System.Windows.Forms.Timer _timer;
+        readonly System.Windows.Forms.Timer _clockTimer;
+        readonly Dictionary<string, StreamPopupForm> _popups = new Dictionary<string, StreamPopupForm>(StringComparer.OrdinalIgnoreCase);
+        List<StreamEntry> _lastEntries = new List<StreamEntry>();
+        Icon _appIcon;
+        EventWaitHandle _quitEvent;
+        RegisteredWaitHandle _quitWait;
+        int _scanning;
         bool _closingConfirmed;
 
-        public MainForm(string root)
+        public MainForm(string appDir, string dataDir)
         {
-            _root = root;
+            _appDir = appDir;
+            _dataDir = dataDir;
             Theme.ApplyForm(this);
-            Text = Bootstrap.IsPreview ? "Youtube Live Tool · Preview" : "Youtube Live Tool";
+            Text = AppMode.IsPreview ? "Youtube Live Tool · Preview" : "Youtube Live Tool";
             StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(980, 560);
-            MinimumSize = new Size(820, 360);
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            Size = new Size(1040, 580);
+            MinimumSize = new Size(880, 380);
+            try { _appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = _appIcon; } catch { }
 
             Panel scroller;
             var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
             Controls.Add(host);
             _page = UiKit.ScrollPage(host, out scroller);
 
-            // ---- Tiêu đề + nút ----
-            var head = new Panel { Height = 44, BackColor = Theme.Window };
+            var head = new Panel { Height = 46, BackColor = Theme.Window };
             var title = new Label { Text = "Luồng live", Font = Theme.Title, AutoSize = true, Location = new Point(0, 0), BackColor = Theme.Window };
-            _summary = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoSize = true, Location = new Point(1, 25), BackColor = Theme.Window };
+            _summary = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoSize = true, Location = new Point(1, 26), BackColor = Theme.Window };
+            _clockLabel = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoSize = true, Location = new Point(112, 6), BackColor = Theme.Window, UseMnemonic = false };
+            UpdateVnClock();
+
             var add = new FluentButton("+ Thêm luồng", ButtonKind.Primary);
+            var openAll = new FluentButton("Mở tất cả pop-up", ButtonKind.Secondary);
+            var tileAll = new FluentButton("Xếp lưới pop-up", ButtonKind.Secondary);
             var settings = new FluentButton("Cài đặt chung", ButtonKind.Secondary);
             add.Click += (s, e) => AddStream();
+            openAll.Click += (s, e) => OpenAllPopups();
+            tileAll.Click += (s, e) => TilePopups();
             settings.Click += (s, e) => OpenSettings();
-            UiKit.Hint(title, "Màn chính chỉ để xem, thêm và xoá luồng. Bắt đầu, dừng, lịch phát nằm trong cửa sổ riêng của từng luồng. Đóng màn chính không ảnh hưởng luồng đang chạy.");
-            var buttons = UiKit.ButtonRow(true, add, settings);
+            UiKit.Hint(title, "Màn chính chỉ để xem, thêm và xoá luồng, hoặc mở pop-up điều khiển từng luồng. Đóng màn chính không ảnh hưởng luồng đang chạy.");
+            UiKit.Hint(_clockLabel, "Đồng hồ chuẩn Việt Nam (UTC+7 cố định), không phụ thuộc múi giờ Windows của VPS.");
+            UiKit.Hint(openAll, "Mở cửa sổ pop-up nhỏ (300×178) cho toàn bộ luồng (tối đa 30 pop-up cùng lúc).");
+            UiKit.Hint(tileAll, "Sắp xếp gọn toàn bộ pop-up đang mở thành lưới trên màn hình.");
+
+            var buttons = UiKit.ButtonRow(true, add, openAll, tileAll, settings);
             head.Controls.Add(title);
             head.Controls.Add(_summary);
+            head.Controls.Add(_clockLabel);
             head.Controls.Add(buttons);
             head.Layout += (s, e) => buttons.Location = new Point(head.Width - buttons.Width, 6);
             _page.Add(head);
 
-            if (Bootstrap.IsPreview)
+            if (AppMode.IsPreview)
             {
                 var demo = _page.Add(new CardPanel { FillColor = Theme.Subtle });
                 var lbl = demo.Add(UiKit.Desc("Bản preview: dữ liệu mẫu, máy chủ \"demo\" phát thật nhưng không gửi lên YouTube."));
@@ -71,7 +96,7 @@ namespace LiveTool.Manager
             var recText = new Label { Text = "Tự phục hồi đang tắt: VPS khởi động lại thì luồng không tự chạy lại.", AutoSize = true, Location = new Point(0, 6), UseMnemonic = false };
             var enable = new FluentButton("Bật", ButtonKind.Primary);
             enable.Click += (s, e) => EnableRecovery();
-            UiKit.Hint(recText, "Task Scheduler kiểm tra mỗi 2 phút và khi đăng nhập Windows: luồng đang Phát hoặc Theo lịch mà engine không chạy sẽ được bật lại. Luồng đã Dừng không bao giờ tự bật.");
+            UiKit.Hint(recText, "Task Scheduler (hoặc Windows Service trong Cài đặt chung) bật lại các luồng đang Phát hoặc Theo lịch khi VPS khởi động lại.");
             recRow.Controls.Add(recText);
             recRow.Controls.Add(enable);
             recRow.Layout += (s, e) => enable.Location = new Point(recRow.Width - enable.Width, 0);
@@ -79,23 +104,137 @@ namespace LiveTool.Manager
             _recoveryBanner.Visible = false;
 
             _table = _page.Add(new StreamTable());
-            _table.OpenClicked += OpenView;
+            _table.OpenClicked += e => OpenPopup(e.Paths);
             _table.DeleteClicked += DeleteStream;
 
-            _timer = new Timer { Interval = 2000 };
-            _timer.Tick += (s, e) => RefreshAll();
-            Shown += (s, e) => { RefreshAll(); CheckRecovery(); _timer.Start(); AskShortcutOnce(); };
+            _timer = new System.Windows.Forms.Timer { Interval = 2000 };
+            _timer.Tick += (s, e) => RefreshAllAsync();
+
+            _clockTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            _clockTimer.Tick += (s, e) => UpdateVnClock();
+
+            Shown += (s, e) =>
+            {
+                RefreshAllAsync();
+                CheckRecoveryAsync();
+                _timer.Start();
+                _clockTimer.Start();
+                AskShortcutOnce();
+            };
+
+            try
+            {
+                bool created;
+                _quitEvent = new EventWaitHandle(false, EventResetMode.ManualReset, InstanceLock.MainQuitEventName(_appDir), out created);
+                if (!created) _quitEvent.Reset();
+            }
+            catch { }
         }
 
-        public void RefreshAll()
+        protected override void OnHandleCreated(EventArgs e)
         {
-            if (!Visible || WindowState == FormWindowState.Minimized) return;
-            var missing = StreamProvisioner.MissingBinaries(_root);
-            _binBanner.Visible = missing.Count > 0;
-            _binText.Text = "Thiếu file trong _bin: " + string.Join(", ", missing.ToArray()) + ". Mở lại Youtube Live Tool để giải nén lại.";
+            base.OnHandleCreated(e);
+            if (_quitEvent != null && _quitWait == null)
+            {
+                try
+                {
+                    _quitWait = ThreadPool.RegisterWaitForSingleObject(_quitEvent, (state, timedOut) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            try { BeginInvoke((Action)CloseSilently); } catch { }
+                    }, null, -1, true);
+                }
+                catch { }
+            }
+        }
 
-            var entries = StreamRepository.Scan(_root);
+        /// <summary>Đóng UI êm khi bộ cài hoặc bộ gỡ yêu cầu (không hiện hộp thoại hỏi, không dừng LiveEngine).</summary>
+        public void CloseSilently()
+        {
+            if (IsDisposed) return;
+            _closingConfirmed = true;
+            Close();
+        }
+
+        void UpdateVnClock()
+        {
+            if (!Visible && IsHandleCreated) return;
+            var txt = "Giờ VN (UTC+7): " + VnClock.FormatLiveClock();
+            if (_clockLabel.Text != txt) _clockLabel.Text = txt;
+        }
+
+        public int OpenPopupCount
+        {
+            get { return _popups.Values.Count(f => f != null && !f.IsDisposed); }
+        }
+
+        public void RefreshAllAsync()
+        {
+            bool hasOpenPopups = _popups.Count > 0;
+            bool mainVisible = Visible && WindowState != FormWindowState.Minimized;
+            if (!mainVisible && !hasOpenPopups) return;
+
+            if (Interlocked.CompareExchange(ref _scanning, 1, 0) != 0) return;
+            Task.Run(() =>
+            {
+                List<string> missing = null;
+                List<StreamEntry> entries = null;
+                try
+                {
+                    missing = StreamProvisioner.MissingBinaries(_appDir);
+                    entries = StreamRepository.Scan(_appDir, _dataDir);
+                }
+                catch
+                {
+                    missing = new List<string>();
+                    entries = new List<StreamEntry>();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _scanning, 0);
+                }
+
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                        BeginInvoke((Action)(() => ApplyScanResult(missing, entries)));
+                }
+                catch { }
+            });
+        }
+
+        void ApplyScanResult(List<string> missing, List<StreamEntry> entries)
+        {
+            if (IsDisposed) return;
+            _lastEntries = entries;
+
+            var byDir = new Dictionary<string, StreamEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in entries) byDir[e.Paths.Dir] = e;
+
+            // Cập nhật mọi pop-up đang mở (kể cả khi thu nhỏ dưới khay để đổi màu biểu tượng khay).
+            foreach (var kv in _popups.ToArray())
+            {
+                var pf = kv.Value;
+                if (pf == null || pf.IsDisposed) { _popups.Remove(kv.Key); continue; }
+                StreamEntry match;
+                if (byDir.TryGetValue(kv.Key, out match))
+                    pf.ApplySnapshot(match);
+            }
+
+            if (!Visible || WindowState == FormWindowState.Minimized) return;
+
+            bool needLayout = false;
+            bool binVis = missing.Count > 0;
+            if (_binBanner.Visible != binVis) { _binBanner.Visible = binVis; needLayout = true; }
+            if (binVis)
+            {
+                var bt = "Thiếu file trong thư mục chương trình: " + string.Join(", ", missing.ToArray()) + ". Hãy chạy lại bộ cài để sửa.";
+                if (_binText.Text != bt) _binText.Text = bt;
+            }
+
+            int prevRows = _table.Height;
             _table.Update(entries);
+            if (_table.Height != prevRows) needLayout = true;
 
             int live = 0, waiting = 0, stopped = 0, problem = 0;
             foreach (var e in entries)
@@ -111,43 +250,160 @@ namespace LiveTool.Manager
             if (waiting > 0) parts.Add(waiting + " chờ lịch");
             if (problem > 0) parts.Add(problem + " cần chú ý");
             parts.Add(stopped + " đã dừng");
-            _summary.Text = string.Join(" · ", parts.ToArray());
-            _page.PerformLayout();
+            var sumText = string.Join(" · ", parts.ToArray());
+            if (_summary.Text != sumText) _summary.Text = sumText;
+            if (needLayout) _page.PerformLayout();
         }
 
-        /// <summary>X ở màn chính: luôn hỏi lại, nói rõ các luồng vẫn chạy.</summary>
+        public StreamPopupForm OpenPopup(StreamPaths p, int detailsPage = -1)
+        {
+            StreamPopupForm existing;
+            if (_popups.TryGetValue(p.Dir, out existing) && existing != null && !existing.IsDisposed)
+            {
+                existing.RestoreFromTray();
+                if (detailsPage >= 0) existing.OpenDetails(detailsPage);
+                return existing;
+            }
+
+            if (OpenPopupCount >= MaxPopups)
+            {
+                FluentDialog.Info(this, "Đã mở tối đa " + MaxPopups + " pop-up",
+                    "Để giữ giao diện nhẹ, mỗi lần chỉ mở tối đa " + MaxPopups + " cửa sổ pop-up nhỏ. Hãy đóng hoặc dùng bảng ở màn chính.");
+                return null;
+            }
+
+            var cfg = StreamConfig.Load(p);
+            if (cfg == null)
+            {
+                FluentDialog.Error(this, "Không mở được luồng", "Không đọc được config.json của luồng \"" + p.Name + "\".");
+                return null;
+            }
+
+            var pf = new StreamPopupForm(p, cfg, detailsPage, RefreshAllAsync);
+            pf.FormClosed += (s, e) => _popups.Remove(p.Dir);
+            _popups[p.Dir] = pf;
+            pf.Show();
+            pf.Activate();
+            return pf;
+        }
+
+        public void OpenAllPopups()
+        {
+            var entries = _lastEntries.Count > 0 ? _lastEntries : StreamRepository.Scan(_appDir, _dataDir);
+            int opened = 0;
+            bool hitLimit = false;
+            foreach (var e in entries)
+            {
+                if (e.Config == null) continue;
+                StreamPopupForm existing;
+                if (_popups.TryGetValue(e.Paths.Dir, out existing) && existing != null && !existing.IsDisposed)
+                {
+                    existing.RestoreFromTray();
+                    opened++;
+                    continue;
+                }
+                if (OpenPopupCount >= MaxPopups) { hitLimit = true; break; }
+                var pf = new StreamPopupForm(e.Paths, e.Config, -1, RefreshAllAsync);
+                var key = e.Paths.Dir;
+                pf.FormClosed += (s, ev) => _popups.Remove(key);
+                _popups[key] = pf;
+                pf.Show();
+                opened++;
+            }
+            if (opened == 0)
+                FluentDialog.Info(this, "Chưa có luồng nào", "Bấm \"+ Thêm luồng\" để tạo luồng đầu tiên.");
+            else if (hitLimit)
+                FluentDialog.Info(this, "Đã mở tối đa " + MaxPopups + " pop-up", "Đã mở " + MaxPopups + " cửa sổ pop-up đầu tiên theo giới hạn.");
+        }
+
+        public void TilePopups()
+        {
+            var list = new List<StreamPopupForm>();
+            foreach (var kv in _popups.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var pf = kv.Value;
+                if (pf == null || pf.IsDisposed) continue;
+                if (!pf.Visible) pf.RestoreFromTray();
+                list.Add(pf);
+            }
+            if (list.Count == 0) return;
+
+            var wa = Screen.FromControl(this).WorkingArea;
+            int w = list[0].Width;
+            int h = list[0].Height;
+            int cols = Math.Max(1, wa.Width / (w + 6));
+            int rows = Math.Max(1, wa.Height / (h + 6));
+            for (int i = 0; i < list.Count; i++)
+            {
+                int slot = i % (cols * rows);
+                int layer = i / (cols * rows);
+                int x = wa.Left + (slot % cols) * (w + 6) + layer * 18;
+                int y = wa.Top + (slot / cols) * (h + 6) + layer * 18;
+                list[i].Location = new Point(x, y);
+                list[i].SavePlacementNow();
+            }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (!_closingConfirmed && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
             {
                 int running = 0, scheduled = 0;
-                foreach (var s in StreamRepository.Scan(_root))
+                foreach (var s in StreamRepository.Scan(_appDir, _dataDir))
                 {
                     if (s.Config == null) continue;
                     if (s.Config.RunMode == RunModes.Running) running++;
                     else if (s.Config.RunMode == RunModes.Scheduled) scheduled++;
                 }
-                // Không còn luồng nào chạy hay chờ lịch: đóng hẳn, không hỏi.
-                if (running + scheduled == 0) { _closingConfirmed = true; base.OnFormClosing(e); return; }
-                string msg = (running > 0 ? running + " luồng đang phát" : "") + (running > 0 && scheduled > 0 ? " và " : "") +
-                      (scheduled > 0 ? scheduled + " luồng theo lịch" : "") + " vẫn tiếp tục chạy.";
-                if (!FluentDialog.Confirm(this, "Đóng màn chính?", msg,
-                    "Muốn dừng luồng nào thì dừng trong cửa sổ của luồng đó.", "Đóng", false))
+                if (running + scheduled > 0)
                 {
-                    e.Cancel = true;
-                    return;
+                    string msg = (running > 0 ? running + " luồng đang phát" : "") + (running > 0 && scheduled > 0 ? " và " : "") +
+                          (scheduled > 0 ? scheduled + " luồng theo lịch" : "") + " vẫn tiếp tục chạy.";
+                    if (!FluentDialog.Confirm(this, "Đóng màn chính?", msg,
+                        "Muốn dừng luồng nào thì mở cửa sổ của luồng đó và bấm Dừng.", "Đóng", false))
+                    {
+                        e.Cancel = true;
+                        return;
+                    }
                 }
                 _closingConfirmed = true;
             }
             base.OnFormClosing(e);
         }
 
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _timer.Stop();
+            _clockTimer.Stop();
+            foreach (var pf in _popups.Values.ToArray())
+            {
+                if (pf == null || pf.IsDisposed) continue;
+                pf.ForceCloseWithoutStopping = true;
+                try { pf.Close(); pf.Dispose(); } catch { }
+            }
+            _popups.Clear();
+            base.OnFormClosed(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_quitWait != null) { try { _quitWait.Unregister(null); } catch { } _quitWait = null; }
+                if (_quitEvent != null) { try { _quitEvent.Dispose(); } catch { } _quitEvent = null; }
+                if (_appIcon != null) { try { _appIcon.Dispose(); } catch { } _appIcon = null; }
+                _timer.Dispose();
+                _clockTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
         void AskShortcutOnce()
         {
-            var s = RootSettings.Load(_root);
+            var s = RootSettings.Load(_dataDir);
             if (s.ShortcutAsked) return;
             s.ShortcutAsked = true;
-            try { s.Save(_root); } catch { return; }
+            try { s.Save(_dataDir); } catch { return; }
             var exe = Application.ExecutablePath;
             if (Shortcuts.PointsTo(Shortcuts.DesktopPath, exe)) return;
             if (!FluentDialog.Confirm(this, "Tạo shortcut trên Desktop?",
@@ -156,49 +412,75 @@ namespace LiveTool.Manager
             catch (Exception ex) { FluentDialog.Error(this, "Không tạo được shortcut", ex.Message); }
         }
 
-        void CheckRecovery()
+        void CheckRecoveryAsync()
         {
-            bool on;
-            try { on = Recovery.IsEnabled(_root); } catch { on = false; }
-            _recoveryBanner.Visible = !on;
-            _page.PerformLayout();
+            Task.Run(() =>
+            {
+                bool on = false;
+                try { on = ServiceManager.IsInstalled(_dataDir) || Recovery.IsEnabled(_dataDir); } catch { }
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (!IsDisposed && _recoveryBanner.Visible != !on)
+                            {
+                                _recoveryBanner.Visible = !on;
+                                _page.PerformLayout();
+                            }
+                        }));
+                    }
+                }
+                catch { }
+            });
         }
 
         void EnableRecovery()
         {
             try
             {
-                Recovery.Enable(_root);
-                CheckRecovery();
-                FluentDialog.Info(this, "Đã bật tự phục hồi", "Kiểm tra mỗi 2 phút và khi đăng nhập Windows.");
+                Recovery.Enable(_appDir, _dataDir);
+                CheckRecoveryAsync();
+                FluentDialog.Info(this, "Đã bật tự phục hồi", "Kiểm tra mỗi 2 phút và khi đăng nhập Windows (qua LiveWatchdog).");
             }
             catch (Exception ex) { FluentDialog.Error(this, "Không bật được tự phục hồi", ex.Message); }
         }
 
-        void OpenView(StreamEntry e)
-        {
-            string err;
-            if (!ProcessUtil.OpenView(e.Paths, out err)) FluentDialog.Error(this, "Không mở được cửa sổ luồng", err);
-        }
-
         void AddStream()
         {
-            var missing = StreamProvisioner.MissingBinaries(_root);
-            if (missing.Count > 0) { FluentDialog.Error(this, "Thiếu file chương trình", "Thư mục _bin thiếu: " + string.Join(", ", missing.ToArray())); return; }
+            var missing = StreamProvisioner.MissingBinaries(_appDir);
+            if (missing.Count > 0)
+            {
+                FluentDialog.Error(this, "Thiếu file chương trình", "Thư mục app thiếu: " + string.Join(", ", missing.ToArray()));
+                return;
+            }
             StreamPaths created = null;
             try
             {
-                using (var w = new AddStreamDialog(_root))
+                using (var w = new AddStreamDialog(_appDir, _dataDir))
                     if (w.ShowDialog(this) == DialogResult.OK) created = w.CreatedStream;
             }
             catch (Exception ex) { FluentDialog.Error(this, "Không thêm được luồng", ex.Message); }
             if (created != null)
             {
-                string err;
-                if (!ProcessUtil.StartEngine(created, out err)) FluentDialog.Error(this, "Không khởi động được luồng", err);
-                if (!ProcessUtil.OpenView(created, out err)) FluentDialog.Error(this, "Không mở được cửa sổ luồng", err);
+                bool startedBySvc = false;
+                if (ServiceManager.IsRunning(_dataDir) && InstanceLock.SignalWatchdogWake(_dataDir))
+                {
+                    for (int i = 0; i < 40; i++)
+                    {
+                        if (ProcessUtil.IsEngineRunning(created)) { startedBySvc = true; break; }
+                        Thread.Sleep(100);
+                    }
+                }
+                if (!startedBySvc)
+                {
+                    string err;
+                    if (!ProcessUtil.StartEngine(created, out err)) FluentDialog.Error(this, "Không khởi động được luồng", err);
+                }
+                OpenPopup(created);
             }
-            RefreshAll();
+            RefreshAllAsync();
         }
 
         void DeleteStream(StreamEntry e)
@@ -206,7 +488,7 @@ namespace LiveTool.Manager
             var fresh = StreamRepository.Load(e.Paths);
             if (fresh.Config != null && (fresh.Config.RunMode != RunModes.Stopped || fresh.EngineAlive))
             {
-                FluentDialog.Info(this, "Chưa thể xoá", "Luồng vẫn đang chạy. Mở cửa sổ luồng và bấm Dừng trước.");
+                FluentDialog.Info(this, "Chưa thể xoá", "Luồng vẫn đang chạy. Mở cửa sổ pop-up và bấm Dừng trước.");
                 return;
             }
             int count; long bytes;
@@ -215,6 +497,14 @@ namespace LiveTool.Manager
             if (!FluentDialog.Confirm(this, "Xoá luồng \"" + name + "\"?",
                 "Xoá vĩnh viễn cả thư mục: " + count + " video (" + ProcessUtil.FormatSize(bytes) + "), stream key, cấu hình, lịch và log.",
                 "Không thể khôi phục.", "Xoá vĩnh viễn", true)) return;
+
+            StreamPopupForm openPf;
+            if (_popups.TryGetValue(e.Paths.Dir, out openPf) && openPf != null && !openPf.IsDisposed)
+            {
+                openPf.ForceCloseWithoutStopping = true;
+                openPf.Close();
+            }
+
             try
             {
                 List<string> left = null;
@@ -223,27 +513,21 @@ namespace LiveTool.Manager
                 {
                     dlg.Report("Đang xoá " + name + "...", -1);
                     left = StreamRemover.Delete(e.Paths);
-                }, out cancelled);
+                }, out cancelled, false);
                 if (err != null) throw err;
                 if (left != null && left.Count > 0)
                     FluentDialog.Error(this, "Xoá dở", "Không xoá được " + left.Count + " file (đang được chương trình khác mở):\n" +
                         string.Join("\n", left.Take(6).ToArray()) + (left.Count > 6 ? "\n..." : "") + "\n\nĐóng chương trình đó rồi bấm Xoá lần nữa.");
             }
             catch (Exception ex) { FluentDialog.Error(this, "Không xoá được luồng", ex.Message); }
-            RefreshAll();
+            RefreshAllAsync();
         }
 
         void OpenSettings()
         {
-            using (var f = new GlobalSettingsForm(_root)) f.ShowDialog(this);
-            CheckRecovery();
-            RefreshAll();
-        }
-
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            _timer.Stop();
-            base.OnFormClosed(e);
+            using (var f = new GlobalSettingsForm(_appDir, _dataDir)) f.ShowDialog(this);
+            CheckRecoveryAsync();
+            RefreshAllAsync();
         }
     }
 }

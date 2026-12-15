@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>YoutubeLiveTool-Setup</AssemblyName>
+    <RootNamespace>LiveTool.Setup</RootNamespace>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\app.ico</ApplicationIcon>
+    <AssemblyTitle>Cài đặt Youtube Live Tool 2.0.1</AssemblyTitle>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.ServiceProcess" />
+    <Compile Include="..\Core\*.cs" LinkBase="Core" />
+    <Compile Include="..\Ui\*.cs" LinkBase="Ui" />
+    <Compile Include="..\LiveTool\Bootstrap.cs" Link="Shared\Bootstrap.cs" />
+    <Compile Include="..\LiveTool\Services.cs" Link="Shared\Services.cs" />
+    <EmbeddedResource Include="payload\*" LogicalName="payload/%(Filename)%(Extension)" />
+    <None Remove="payload\**" />
+  </ItemGroup>
+</Project>

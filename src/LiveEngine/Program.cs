@@ -8,7 +8,8 @@ namespace LiveTool.Engine
     static class Program
     {
         /// <summary>
-        /// LiveEngine.exe chạy ẩn trong thư mục luồng. Tham số tuỳ chọn: --dir "đường dẫn thư mục luồng".
+        /// LiveEngine.exe (x86 siêu nhẹ) chạy ẩn, giám sát ffmpeg cho một thư mục luồng.
+        /// Tham số: --dir "đường dẫn thư mục luồng".
         /// </summary>
         [STAThread]
         static int Main(string[] args)
@@ -17,13 +18,13 @@ namespace LiveTool.Engine
             for (int i = 0; i < args.Length - 1; i++)
                 if (args[i] == "--dir") dir = args[i + 1];
 
-            var paths = new StreamPaths(dir);
+            var paths = new StreamPaths(dir, AppDomain.CurrentDomain.BaseDirectory);
             try { paths.EnsureDirs(); } catch { }
             var log = new RotatingLog(paths.LogsDir, "engine");
 
             using (var mutex = InstanceLock.TryAcquire(InstanceLock.EngineName(paths)))
             {
-                if (mutex == null) return 0; // đã có engine khác chạy cho thư mục này
+                if (mutex == null) return 0;
                 try
                 {
                     Directory.SetCurrentDirectory(paths.Dir);

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>CoreTests</AssemblyName>
+    <RootNamespace>LiveTool.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.ServiceProcess" />
+    <Compile Include="..\..\src\Core\*.cs" LinkBase="Core" />
+    <Compile Include="..\..\src\Ui\*.cs" LinkBase="Ui" />
+    <Compile Include="..\..\src\LiveTool\Bootstrap.cs" Link="LiveTool\Bootstrap.cs" />
+    <Compile Include="..\..\src\LiveTool\Services.cs" Link="LiveTool\Services.cs" />
+    <Compile Include="..\..\src\LiveTool\StreamPopupForm.cs" Link="LiveTool\StreamPopupForm.cs" />
+    <Compile Include="..\..\src\LiveTool\DetailsForm.cs" Link="LiveTool\DetailsForm.cs" />
+    <Compile Include="..\..\src\LiveTool\KeyPage.cs" Link="LiveTool\KeyPage.cs" />
+    <Compile Include="..\..\src\LiveTool\SchedulePage.cs" Link="LiveTool\SchedulePage.cs" />
+    <Compile Include="..\..\src\LiveTool\StreamTable.cs" Link="LiveTool\StreamTable.cs" />
+    <Compile Include="..\..\src\LiveTool\MainForm.cs" Link="LiveTool\MainForm.cs" />
+    <Compile Include="..\..\src\LiveTool\AddStreamDialog.cs" Link="LiveTool\AddStreamDialog.cs" />
+    <Compile Include="..\..\src\LiveTool\GlobalSettingsForm.cs" Link="LiveTool\GlobalSettingsForm.cs" />
+    <Compile Include="..\..\src\LiveEngine\FfmpegRunner.cs" Link="LiveEngine\FfmpegRunner.cs" />
+    <Compile Include="..\..\src\LiveEngine\Engine.cs" Link="LiveEngine\Engine.cs" />
+    <Compile Include="..\..\src\LiveWatchdog\WatchdogCore.cs" Link="LiveWatchdog\WatchdogCore.cs" />
+    <Compile Include="..\..\src\Setup\InstallerEngine.cs" Link="Setup\InstallerEngine.cs" />
+    <Compile Include="..\..\src\Uninstall\UninstallerEngine.cs" Link="Uninstall\UninstallerEngine.cs" />
+  </ItemGroup>
+</Project>

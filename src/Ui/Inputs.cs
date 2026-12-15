@@ -5,13 +5,10 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using LiveTool.Core;
 
 namespace LiveTool.Ui
 {
-    // Các ô nhập, chọn, checkbox, radio, thanh tiến độ, bảng: vẽ phẳng theo docs/DESIGN.md
-    // (viền 1px #E4E4E7, bo 5px, cao 28px, focus viền #A1A1AA, lỗi viền đỏ).
-
-    /// <summary>Ô nhập chữ: viền bo góc, cao 28px, có chữ gợi ý (placeholder).</summary>
     public class InputBox : Control
     {
         public readonly TextBox Box;
@@ -101,7 +98,6 @@ namespace LiveTool.Ui
         protected virtual void PaintExtra(Graphics g) { }
     }
 
-    /// <summary>Ô nhập số nguyên có giới hạn.</summary>
     public class NumberBox : InputBox
     {
         public int Minimum, Maximum;
@@ -128,7 +124,7 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Ô nhập ngày giờ dạng dd/MM/yyyy HH:mm, có nút lịch để chọn ngày.</summary>
+    /// <summary>Ô nhập ngày giờ Việt Nam (UTC+7) dạng dd/MM/yyyy HH:mm, có nút lịch để chọn ngày.</summary>
     public class DateTimeBox : InputBox
     {
         public const string Format = "dd/MM/yyyy HH:mm";
@@ -140,7 +136,7 @@ namespace LiveTool.Ui
             Value = value;
             Placeholder = "dd/mm/yyyy hh:mm";
             Box.TextChanged += (s, e) => Invalid = Value == null;
-            UiKit.Hint(Box, "Ngày giờ dạng ngày/tháng/năm giờ:phút, ví dụ 25/12/2026 08:00.");
+            UiKit.Hint(Box, "Ngày giờ Việt Nam (UTC+7) dạng ngày/tháng/năm giờ:phút, ví dụ 25/12/2026 08:00.");
         }
 
         public DateTime? Value
@@ -155,7 +151,6 @@ namespace LiveTool.Ui
 
         protected override void PaintExtra(Graphics g)
         {
-            // Biểu tượng lịch nhỏ bên phải
             int x = Width - 22, y = (Height - 12) / 2;
             using (var p = new Pen(Enabled ? Theme.SubText : Theme.Disabled))
             {
@@ -175,24 +170,33 @@ namespace LiveTool.Ui
 
         void ShowCalendar()
         {
-            var cur = Value ?? DateTime.Now;
-            var cal = new MonthCalendar { MaxSelectionCount = 1, SelectionStart = cur.Date, ShowTodayCircle = true, Font = Theme.Body };
+            var cur = Value ?? VnClock.NowDateTime;
+            var cal = new MonthCalendar { MaxSelectionCount = 1, SelectionStart = cur.Date, TodayDate = VnClock.NowDateTime.Date, ShowTodayCircle = true, Font = Theme.Body };
             cal.DateSelected += (s, e) =>
             {
-                var t = (Value ?? DateTime.Now).TimeOfDay;
+                var t = (Value ?? VnClock.NowDateTime).TimeOfDay;
                 Value = e.Start.Date + new TimeSpan(t.Hours, t.Minutes, 0);
-                _drop.Close();
+                if (_drop != null) _drop.Close();
                 Box.Focus();
             };
             var host = new ToolStripControlHost(cal) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = cal.Size };
-            if (_drop != null) _drop.Dispose();
+            if (_drop != null) { _drop.Dispose(); _drop = null; }
             _drop = new ToolStripDropDown { Padding = new Padding(1), Renderer = new FlatMenuRenderer() };
             _drop.Items.Add(host);
             _drop.Show(this, new Point(0, Height + 2));
         }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _drop != null)
+            {
+                _drop.Dispose();
+                _drop = null;
+            }
+            base.Dispose(disposing);
+        }
     }
 
-    /// <summary>Ô chọn một trong danh sách (thay ComboBox), mở menu phẳng.</summary>
     public class SelectBox : Control
     {
         readonly List<string> _items = new List<string>();
@@ -262,7 +266,11 @@ namespace LiveTool.Ui
                 it.Click += (s, e) => SelectedIndex = idx;
                 menu.Items.Add(it);
             }
-            menu.Closed += (s, e) => BeginInvoke((Action)menu.Dispose);
+            menu.Closed += (s, e) =>
+            {
+                if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)menu.Dispose);
+                else menu.Dispose();
+            };
             menu.Show(this, new Point(0, Height + 2));
         }
 
@@ -281,14 +289,12 @@ namespace LiveTool.Ui
             }
             TextRenderer.DrawText(g, SelectedText, Font, new Rectangle(9, 0, Width - 34, Height), Enabled ? Theme.Text : Theme.Disabled,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-            // mũi tên xuống
             int cx = Width - 16, cy = Height / 2;
             using (var p = new Pen(Theme.SubText, 1.4f))
                 g.DrawLines(p, new[] { new PointF(cx - 4, cy - 2), new PointF(cx, cy + 2), new PointF(cx + 4, cy - 2) });
         }
     }
 
-    /// <summary>Menu phẳng: nền trắng, viền mảnh, mục được rê có nền muted.</summary>
     public class FlatMenuRenderer : ToolStripProfessionalRenderer
     {
         public FlatMenuRenderer() { RoundedEdges = false; }
@@ -324,7 +330,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Checkbox phẳng: ô 16px bo 4px, chọn thì nền đen dấu ✓ trắng.</summary>
     public class FlatCheck : CheckBox
     {
         bool _hover;
@@ -385,7 +390,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Radio phẳng: vòng tròn 16px, chọn thì có chấm đen.</summary>
     public class FlatRadio : RadioButton
     {
         bool _hover;
@@ -425,7 +429,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Thanh tiến độ phẳng: nền muted, phần đã xong màu primary; chế độ chạy vòng khi không biết %.</summary>
     public class FlatProgress : Control
     {
         int _value;
@@ -477,7 +480,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Khung viền bo góc bọc một control (bảng, ô log) để đồng nhất với thẻ.</summary>
     public class Frame : Panel
     {
         public Frame(Control inner, int height)
@@ -505,7 +507,6 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>ListView dạng bảng phẳng: header nền xám nhạt chữ phụ, hàng cao 32px, kẻ ngang mảnh, chọn = nền muted.</summary>
     public class FlatListView : ListView
     {
         public FlatListView()
@@ -547,5 +548,16 @@ namespace LiveTool.Ui
         }
 
         protected override void OnSelectedIndexChanged(EventArgs e) { Invalidate(); base.OnSelectedIndexChanged(e); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && SmallImageList != null)
+            {
+                var il = SmallImageList;
+                SmallImageList = null;
+                il.Dispose();
+            }
+            base.Dispose(disposing);
+        }
     }
 }

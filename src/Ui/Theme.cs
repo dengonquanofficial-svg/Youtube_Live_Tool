@@ -6,63 +6,58 @@ using LiveTool.Core;
 
 namespace LiveTool.Ui
 {
-    /// <summary>Bảng màu và font theo phong cách Windows 11 (sáng), chạy được trên Win7.</summary>
+    /// <summary>Bảng màu và font theo phong cách Windows 11 (sáng), tương thích đầy đủ từ Windows 7 SP1.</summary>
     public static class Theme
     {
-        // Bảng màu trung tính kiểu shadcn/ui (zinc). Xem docs/DESIGN.md.
-        public static readonly Color Window = Color.White;                         // background
-        public static readonly Color Card = Color.White;                           // card
-        public static readonly Color CardBorder = Color.FromArgb(228, 228, 231);   // border  zinc-200
-        public static readonly Color Muted = Color.FromArgb(244, 244, 245);        // muted   zinc-100
-        public static readonly Color Subtle = Color.FromArgb(250, 250, 250);       // zinc-50
-        public static readonly Color Text = Color.FromArgb(9, 9, 11);              // foreground zinc-950
-        public static readonly Color SubText = Color.FromArgb(113, 113, 122);      // muted-foreground zinc-500
-        public static readonly Color Accent = Color.FromArgb(24, 24, 27);          // primary zinc-900
-        public static readonly Color AccentHover = Color.FromArgb(39, 39, 42);     // zinc-800
-        public static readonly Color AccentPressed = Color.FromArgb(63, 63, 70);   // zinc-700
-        public static readonly Color Danger = Color.FromArgb(220, 38, 38);         // red-600
-        public static readonly Color DangerHover = Color.FromArgb(185, 28, 28);    // red-700
-        public static readonly Color Neutral = Color.White;                        // nút phụ
+        public static readonly Color Window = Color.White;
+        public static readonly Color Card = Color.White;
+        public static readonly Color CardBorder = Color.FromArgb(228, 228, 231);
+        public static readonly Color Muted = Color.FromArgb(244, 244, 245);
+        public static readonly Color Subtle = Color.FromArgb(250, 250, 250);
+        public static readonly Color Text = Color.FromArgb(9, 9, 11);
+        public static readonly Color SubText = Color.FromArgb(113, 113, 122);
+        public static readonly Color Accent = Color.FromArgb(24, 24, 27);
+        public static readonly Color AccentHover = Color.FromArgb(39, 39, 42);
+        public static readonly Color AccentPressed = Color.FromArgb(63, 63, 70);
+        public static readonly Color Danger = Color.FromArgb(220, 38, 38);
+        public static readonly Color DangerHover = Color.FromArgb(185, 28, 28);
+        public static readonly Color Neutral = Color.White;
         public static readonly Color NeutralHover = Color.FromArgb(244, 244, 245);
         public static readonly Color NeutralBorder = Color.FromArgb(228, 228, 231);
         public static readonly Color NavSelected = Color.FromArgb(244, 244, 245);
-        public static readonly Color Disabled = Color.FromArgb(161, 161, 170);     // zinc-400
+        public static readonly Color Disabled = Color.FromArgb(161, 161, 170);
         public static readonly Color Ring = Color.FromArgb(161, 161, 170);
 
-        public static readonly Color Green = Color.FromArgb(22, 163, 74);          // green-600
-        public static readonly Color Yellow = Color.FromArgb(202, 138, 4);         // yellow-600
-        public static readonly Color Blue = Color.FromArgb(37, 99, 235);           // blue-600
-        public static readonly Color Purple = Color.FromArgb(124, 58, 237);        // violet-600
+        public static readonly Color Green = Color.FromArgb(22, 163, 74);
+        public static readonly Color Yellow = Color.FromArgb(202, 138, 4);
+        public static readonly Color Blue = Color.FromArgb(37, 99, 235);
+        public static readonly Color Purple = Color.FromArgb(124, 58, 237);
         public static readonly Color Red = Color.FromArgb(220, 38, 38);
-        public static readonly Color Black = Color.FromArgb(113, 113, 122);        // đã dừng
-        public static readonly Color Gray = Color.FromArgb(212, 212, 216);         // mất liên lạc
+        public static readonly Color Black = Color.FromArgb(113, 113, 122);
+        public static readonly Color Gray = Color.FromArgb(212, 212, 216);
 
-        // Nền nhạt cho thông báo
         public static readonly Color WarnBack = Color.FromArgb(254, 252, 232);
         public static readonly Color WarnBorder = Color.FromArgb(253, 230, 138);
         public static readonly Color ErrorBack = Color.FromArgb(254, 242, 242);
         public static readonly Color ErrorBorder = Color.FromArgb(254, 202, 202);
 
-        static string _family;
-        public static string Family
+        static readonly bool HasSemibold = Array.Exists(
+            FontFamily.Families,
+            f => string.Equals(f.Name, "Segoe UI Semibold", StringComparison.OrdinalIgnoreCase));
+
+        static Font MakeSemibold(float size)
         {
-            get
-            {
-                if (_family == null)
-                {
-                    _family = "Segoe UI";
-                    try { using (var f = new FontFamily("Segoe UI Variable Text")) _family = f.Name; } catch { }
-                }
-                return _family;
-            }
+            return HasSemibold
+                ? new Font("Segoe UI Semibold", size)
+                : new Font("Segoe UI", size, FontStyle.Bold);
         }
 
         public static readonly Font Body = new Font("Segoe UI", 9f);
-        public static readonly Font BodyBold = new Font("Segoe UI Semibold", 9f);
+        public static readonly Font BodyBold = MakeSemibold(9f);
         public static readonly Font Small = new Font("Segoe UI", 8.25f);
-        public static readonly Font Subtitle = new Font("Segoe UI Semibold", 10f);
-        public static readonly Font Title = new Font("Segoe UI Semibold", 13f);
-        public static readonly Font StatusBig = new Font("Segoe UI Semibold", 11f);
+        public static readonly Font Subtitle = MakeSemibold(10f);
+        public static readonly Font Title = MakeSemibold(13f);
+        public static readonly Font StatusBig = MakeSemibold(11f);
         public static readonly Font Mono = new Font("Consolas", 9f);
 
         public static void ApplyForm(Form f)
@@ -76,13 +71,11 @@ namespace LiveTool.Ui
             {
                 try
                 {
-                    // Bo góc cửa sổ trên Windows 11; Win7/10 bỏ qua.
                     if (Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 22000)
                     {
                         int pref = Native.DWMWCP_ROUND;
                         Native.DwmSetWindowAttribute(f.Handle, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
-                        // Thanh tiêu đề trắng, chữ đen, viền #E4E4E7 (không lấy màu nhấn của Windows).
-                        int caption = 0x00FFFFFF, text = 0x000B0909, border = 0x00E7E4E4; // COLORREF = 0x00BBGGRR
+                        int caption = 0x00FFFFFF, text = 0x000B0909, border = 0x00E7E4E4;
                         Native.DwmSetWindowAttribute(f.Handle, 35, ref caption, sizeof(int));
                         Native.DwmSetWindowAttribute(f.Handle, 36, ref text, sizeof(int));
                         Native.DwmSetWindowAttribute(f.Handle, 34, ref border, sizeof(int));
@@ -92,7 +85,6 @@ namespace LiveTool.Ui
             };
         }
 
-        /// <summary>Màu nền thực tế phía sau control (bỏ qua các cha có nền trong suốt).</summary>
         public static Color EffectiveBack(Control c)
         {
             var p = c.Parent;
@@ -128,14 +120,12 @@ namespace LiveTool.Ui
             catch { return px; }
         }
 
-        // ---------- Trạng thái ----------
-
         public sealed class StateInfo
         {
             public string State;
             public string Label;
             public Color Color;
-            public bool Running; // engine đang chạy (không phải Đã dừng)
+            public bool Running;
         }
 
         /// <summary>Suy ra trạng thái hiển thị từ status.json + config + việc engine còn sống hay không.</summary>
