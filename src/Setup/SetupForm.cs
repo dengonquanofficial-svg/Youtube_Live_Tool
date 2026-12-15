@@ -9,7 +9,7 @@ using LiveTool.Ui;
 
 namespace LiveTool.Setup
 {
-    sealed class SetupForm : Form
+    public sealed class SetupForm : Form
     {
         readonly string _appDir;
         readonly InstallConfig _existing;
@@ -52,7 +52,8 @@ namespace LiveTool.Setup
             string btnText = _existing != null
                 ? (sameVersion ? "Cập nhật & mở ngay" : "Nâng cấp ngay")
                 : (_legacyV1 != null ? "Nâng cấp ngay" : "Cài đặt và mở ngay");
-            _installBtn = new FluentButton(btnText, ButtonKind.Primary) { Width = 175 };
+            _installBtn = new FluentButton(btnText, ButtonKind.Primary);
+            _installBtn.Width = Math.Max(175, _installBtn.Width);
             var cancelBtn = new FluentButton("Đóng", ButtonKind.Secondary) { DialogResult = DialogResult.Cancel };
             _installBtn.Click += (s, e) => DoInstall();
             var btns = UiKit.ButtonRow(true, _installBtn, cancelBtn);
@@ -140,9 +141,10 @@ namespace LiveTool.Setup
                 dataCard.Add(driveRow);
             }
 
-            _dataDirBox = UiKit.TextBox(initialData, 400);
+            _dataDirBox = UiKit.TextBox(initialData, 360);
             _dataDirBox.ReadOnly = _existing != null;
-            var browse = new FluentButton("Chọn...", ButtonKind.Secondary) { Width = 78, Enabled = _existing == null };
+            var browse = new FluentButton("Chọn...", ButtonKind.Secondary) { Enabled = _existing == null };
+            browse.Width = Math.Max(78, browse.Width);
             browse.Click += (s, e) =>
             {
                 using (var dlg = new FolderBrowserDialog { Description = "Chọn thư mục lưu dữ liệu luồng live", SelectedPath = _dataDirBox.Text })
@@ -154,11 +156,17 @@ namespace LiveTool.Setup
                     }
                 }
             };
-            var pathRow = new Panel { Width = 490, Height = _dataDirBox.Height, BackColor = Theme.Card };
-            _dataDirBox.Location = new Point(0, 0);
-            browse.SetBounds(408, 0, 78, _dataDirBox.Height);
+            var pathRow = new Panel { Width = 460, Height = _dataDirBox.Height, BackColor = Theme.Card };
             pathRow.Controls.Add(_dataDirBox);
             pathRow.Controls.Add(browse);
+            pathRow.Layout += (s, e) =>
+            {
+                int gap = Theme.Scale(pathRow, 8);
+                int btnW = browse.Width;
+                int boxW = Math.Max(Theme.Scale(pathRow, 120), pathRow.ClientSize.Width - btnW - gap);
+                _dataDirBox.SetBounds(0, 0, boxW, pathRow.ClientSize.Height);
+                browse.SetBounds(pathRow.ClientSize.Width - btnW, 0, btnW, pathRow.ClientSize.Height);
+            };
             dataCard.Add(pathRow);
             _dataDirBox.TextChanged += (s, e) =>
             {

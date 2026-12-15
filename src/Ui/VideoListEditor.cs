@@ -27,12 +27,14 @@ namespace LiveTool.Ui
         readonly StreamConfig _cfg;
         readonly FlatCheck _shuffle;
         bool _loadingShuffle;
+        bool _locked;
         readonly FlatListView _list;
         readonly Label _summary;
-        readonly FluentButton _up, _down, _remove, _normalize;
+        readonly FluentButton _add, _drive, _up, _down, _remove, _recheck, _normalize;
         readonly List<DeferredMoveItem> _deferredMoves = new List<DeferredMoveItem>();
 
         public readonly List<string> PendingDeletes = new List<string>();
+        public bool IsLocked { get { return _locked; } }
         /// <summary>Nếu bật (trong hộp thoại Thêm luồng), chế độ Di chuyển sẽ chỉ xoá file gốc khi bấm Tạo luồng thành công.</summary>
         public bool DeferMove { get; set; }
         public event EventHandler Changed;
@@ -45,17 +47,17 @@ namespace LiveTool.Ui
 
             _shuffle = new FlatCheck("Xáo ngẫu nhiên") { Checked = cfg.Shuffle };
             UiKit.Hint(_shuffle, "Có từ 2 video: mỗi vòng phát theo thứ tự ngẫu nhiên khác nhau.\n1 video thì luôn lặp video đó; nhiều video thì phát hết lượt rồi lặp lại, không ngắt kết nối.");
-            _shuffle.CheckedChanged += (s, e) => { if (_loadingShuffle) return; _cfg.Shuffle = _shuffle.Checked; RefreshList(); RaiseChanged(); };
+            _shuffle.CheckedChanged += (s, e) => { if (_loadingShuffle || _locked) return; _cfg.Shuffle = _shuffle.Checked; RefreshList(); RaiseChanged(); };
 
-            var add = new FluentButton("+ Thêm video", ButtonKind.Primary);
-            var drive = new FluentButton("Google Drive", ButtonKind.Secondary);
-            add.Click += (s, e) => AddFromDialog();
-            drive.Click += (s, e) => AddFromDrive();
-            UiKit.Hint(add, "Chọn file ở bất kỳ thư mục nào, hoặc kéo thả file vào danh sách. Cách đưa file vào (sao chép / liên kết / di chuyển) chỉnh trong Cài đặt chung.");
-            UiKit.Hint(drive, "Dán link file hoặc thư mục Google Drive để tải về. Cần kết nối Drive trong Cài đặt chung.");
+            _add = new FluentButton("+ Thêm video", ButtonKind.Primary);
+            _drive = new FluentButton("Google Drive", ButtonKind.Secondary);
+            _add.Click += (s, e) => AddFromDialog();
+            _drive.Click += (s, e) => AddFromDrive();
+            UiKit.Hint(_add, "Chọn file ở bất kỳ thư mục nào, hoặc kéo thả file vào danh sách. Cách đưa file vào (sao chép / liên kết / di chuyển) chỉnh trong Cài đặt chung.");
+            UiKit.Hint(_drive, "Dán link file hoặc thư mục Google Drive để tải về. Cần kết nối Drive trong Cài đặt chung.");
 
             var top = new Panel { Height = 28, BackColor = Theme.Card };
-            var right = UiKit.ButtonRow(true, add, drive);
+            var right = UiKit.ButtonRow(true, _add, _drive);
             top.Controls.Add(_shuffle);
             top.Controls.Add(right);
             top.Layout += (s, e) =>
@@ -75,30 +77,40 @@ namespace LiveTool.Ui
             _list.DragEnter += OnDragEnter;
             _list.DragOver += OnDragOver;
             _list.DragDrop += OnDragDrop;
-            _list.ItemDrag += (s, e) => _list.DoDragDrop(e.Item, DragDropEffects.Move);
+            _list.ItemDrag += (s, e) => { if (!_locked) _list.DoDragDrop(e.Item, DragDropEffects.Move); };
             Add(new Frame(_list, 200));
 
             _up = new FluentButton("Lên", ButtonKind.Secondary);
             _down = new FluentButton("Xuống", ButtonKind.Secondary);
             _remove = new FluentButton("Bỏ", ButtonKind.Secondary);
-            var recheck = new FluentButton("Kiểm tra lại", ButtonKind.Secondary);
+            _recheck = new FluentButton("Kiểm tra lại", ButtonKind.Secondary);
             _normalize = new FluentButton("Chuẩn hoá", ButtonKind.Secondary);
             UiKit.Hint(_up, "Đưa video lên trên (hoặc kéo thả trong danh sách).");
             UiKit.Hint(_down, "Đưa video xuống dưới.");
             UiKit.Hint(_remove, "Bỏ video khỏi luồng.");
-            UiKit.Hint(recheck, "Đọc lại thông số mọi video bằng ffmpeg.");
+            UiKit.Hint(_recheck, "Đọc lại thông số mọi video bằng ffmpeg.");
             UiKit.Hint(_normalize, "Chuyển mã một lần các video chưa đạt (H.264, keyframe 2 giây, AAC, cùng độ phân giải với video đầu). Sau đó luồng chỉ copy, CPU rất thấp.");
             _up.Click += (s, e) => MoveSelected(-1);
             _down.Click += (s, e) => MoveSelected(1);
             _remove.Click += (s, e) => RemoveSelected();
-            recheck.Click += (s, e) => ProbeAll(_cfg.Videos.ToList());
+            _recheck.Click += (s, e) => ProbeAll(_cfg.Videos.ToList());
             _normalize.Click += (s, e) => NormalizeBad();
             _summary = UiKit.Text("", Theme.Small, Theme.SubText);
             UiKit.Hint(_summary, "Rê chuột lên từng video để xem chi tiết lưu ý.");
-            _summary.Margin = new Padding(6, 8, 0, 0);
-            Add(UiKit.ButtonRow(false, _up, _down, _remove, recheck, _normalize, _summary));
+            var actionRow = UiKit.ButtonRow(false, _up, _down, _remove, _recheck, _normalize, _summary);
+            actionRow.WrapContents = true;
+            foreach (var b in new Control[] { _up, _down, _remove, _recheck, _normalize })
+                b.Margin = new Padding(0, 0, 8, 4);
+            _summary.Margin = new Padding(6, 7, 0, 4);
+            Add(actionRow);
 
             RefreshList();
+        }
+
+        public void SetLocked(bool locked)
+        {
+            _locked = locked;
+            UpdateButtons();
         }
 
         void FitColumns()
@@ -141,27 +153,34 @@ namespace LiveTool.Ui
             if (total > 0) parts.Add(ProcessUtil.FormatDuration(TimeSpan.FromSeconds(total)) + "/vòng");
 
             _loadingShuffle = true;
-            _shuffle.Enabled = _cfg.Videos.Count >= 2;
+            _shuffle.Enabled = !_locked && _cfg.Videos.Count >= 2;
             _shuffle.Checked = _cfg.Shuffle && _cfg.Videos.Count >= 2;
             _loadingShuffle = false;
             if (bad > 0) parts.Add(bad + " có lưu ý");
             _summary.Text = string.Join(" · ", parts.ToArray());
             _normalize.Text = bad > 0 ? "Chuẩn hoá (" + bad + ")" : "Chuẩn hoá";
+            _normalize.Width = Math.Max(90, TextRenderer.MeasureText(_normalize.Text, _normalize.Font).Width + 22);
             _summary.ForeColor = _cfg.ActiveVideos().Any(x => x.Critical) ? Theme.Danger : bad > 0 ? Theme.Yellow : Theme.SubText;
         }
 
         void UpdateButtons()
         {
+            bool canEdit = !_locked;
             int idx = _list.SelectedIndices.Count > 0 ? _list.SelectedIndices[0] : -1;
-            _up.Enabled = idx > 0;
-            _down.Enabled = idx >= 0 && idx < _cfg.Videos.Count - 1;
-            _remove.Enabled = idx >= 0;
-            _normalize.Enabled = _cfg.Videos.Any(v => !string.IsNullOrEmpty(v.Info) && !v.Ok);
+            _add.Enabled = canEdit;
+            _drive.Enabled = canEdit;
+            _recheck.Enabled = canEdit;
+            _up.Enabled = canEdit && idx > 0;
+            _down.Enabled = canEdit && idx >= 0 && idx < _cfg.Videos.Count - 1;
+            _remove.Enabled = canEdit && idx >= 0;
+            _normalize.Enabled = canEdit && _cfg.Videos.Any(v => !string.IsNullOrEmpty(v.Info) && !v.Ok);
+            _shuffle.Enabled = canEdit && _cfg.Videos.Count >= 2;
+            _list.AllowDrop = canEdit;
         }
 
         void MoveSelected(int delta)
         {
-            if (_list.SelectedIndices.Count == 0) return;
+            if (_locked || _list.SelectedIndices.Count == 0) return;
             int i = _list.SelectedIndices[0], j = i + delta;
             if (j < 0 || j >= _cfg.Videos.Count) return;
             var tmp = _cfg.Videos[i]; _cfg.Videos[i] = _cfg.Videos[j]; _cfg.Videos[j] = tmp;
@@ -173,7 +192,7 @@ namespace LiveTool.Ui
 
         void RemoveSelected()
         {
-            if (_list.SelectedIndices.Count == 0) return;
+            if (_locked || _list.SelectedIndices.Count == 0) return;
             var v = _cfg.Videos[_list.SelectedIndices[0]];
             string im = RootSettings.Load(_paths.DataDir).ImportMethod;
             string note = (im == "move" && !DeferMove)
@@ -215,6 +234,7 @@ namespace LiveTool.Ui
 
         void AddFromDialog()
         {
+            if (_locked) return;
             using (var ofd = new OpenFileDialog
             {
                 Title = "Chọn video để đưa vào luồng",
@@ -229,6 +249,7 @@ namespace LiveTool.Ui
 
         public void ImportFiles(string[] files)
         {
+            if (_locked) return;
             var im = RootSettings.Load(_paths.DataDir).ImportMethod;
             var method = im == "auto" ? ImportMethod.Auto : im == "move" ? ImportMethod.Move : ImportMethod.Copy;
             if (method == ImportMethod.Move && !FluentDialog.Confirm(FindForm(), "Di chuyển file?",
@@ -294,7 +315,7 @@ namespace LiveTool.Ui
 
         public void ProbeAll(List<VideoItem> items)
         {
-            if (items.Count == 0) return;
+            if (_locked || items.Count == 0) return;
             bool cancelled;
             var err = ProgressDialog.Run(FindForm(), "Kiểm tra video", (dlg, ct) =>
             {
@@ -316,6 +337,7 @@ namespace LiveTool.Ui
 
         void NormalizeBad()
         {
+            if (_locked) return;
             if (ProcessUtil.IsEngineRunning(_paths))
             {
                 FluentDialog.Info(FindForm(), "Luồng đang chạy", "Hãy dừng luồng trước khi chuẩn hoá video để tránh xung đột file đang phát.");
@@ -375,6 +397,7 @@ namespace LiveTool.Ui
 
         void AddFromDrive()
         {
+            if (_locked) return;
             var settings = RootSettings.Load(_paths.DataDir);
             if (!settings.GoogleConnected)
             {
@@ -427,6 +450,7 @@ namespace LiveTool.Ui
 
         void OnDragEnter(object sender, DragEventArgs e)
         {
+            if (_locked) { e.Effect = DragDropEffects.None; return; }
             if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
             else if (e.Data.GetDataPresent(typeof(ListViewItem))) e.Effect = DragDropEffects.Move;
         }
@@ -438,6 +462,7 @@ namespace LiveTool.Ui
 
         void OnDragDrop(object sender, DragEventArgs e)
         {
+            if (_locked) return;
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
                 var files = ((string[])e.Data.GetData(DataFormats.FileDrop))

@@ -290,6 +290,73 @@ namespace LiveTool.Ui
         }
     }
 
+    public class StatusPill : Control
+    {
+        Color _statusColor = Theme.Gray;
+
+        public StatusPill()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+            Font = Theme.SmallBold;
+            Height = 20;
+            Width = 76;
+        }
+
+        public Color StatusColor
+        {
+            get { return _statusColor; }
+            set { if (_statusColor != value) { _statusColor = value; Invalidate(); } }
+        }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            Invalidate();
+            base.OnTextChanged(e);
+        }
+
+        public int GetPreferredWidth(int maxWidth)
+        {
+            var t = string.IsNullOrEmpty(Text) ? " " : Text;
+            var sz = TextRenderer.MeasureText(t, Theme.SmallBold, new Size(Math.Max(20, maxWidth), Height),
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            int w = 7 + 7 + 5 + sz.Width + 6;
+            return Math.Max(46, Math.Min(maxWidth, w));
+        }
+
+        static Color BlendOnWhite(Color c, double ratio)
+        {
+            int r = (int)Math.Round(255 * (1.0 - ratio) + c.R * ratio);
+            int g = (int)Math.Round(255 * (1.0 - ratio) + c.G * ratio);
+            int b = (int)Math.Round(255 * (1.0 - ratio) + c.B * ratio);
+            return Color.FromArgb(r, g, b);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.EffectiveBack(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            int rad = Math.Max(4, r.Height / 2);
+            var fill = BlendOnWhite(_statusColor, 0.13);
+            var border = BlendOnWhite(_statusColor, 0.35);
+            using (var path = Theme.RoundRect(r, rad))
+            using (var b = new SolidBrush(fill))
+            using (var p = new Pen(border))
+            {
+                g.FillPath(b, path);
+                g.DrawPath(p, path);
+            }
+            const int dot = 7;
+            using (var db = new SolidBrush(_statusColor))
+                g.FillEllipse(db, 7, (Height - dot) / 2f, dot, dot);
+
+            var tc = _statusColor == Theme.Gray ? Theme.SubText : _statusColor;
+            TextRenderer.DrawText(g, Text ?? "", Theme.SmallBold, new Rectangle(18, 0, Math.Max(10, Width - 24), Height), tc,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        }
+    }
+
     public class ToggleSwitch : CheckBox
     {
         public ToggleSwitch()

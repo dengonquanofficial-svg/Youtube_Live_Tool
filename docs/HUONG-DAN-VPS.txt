@@ -1,4 +1,4 @@
-﻿YOUTUBE LIVE TOOL 2.0.1 - HƯỚNG DẪN TRIỂN KHAI TRÊN VPS (Windows 7 SP1+ / Server 2012 R2+)
+﻿YOUTUBE LIVE TOOL 2.0.2 - HƯỚNG DẪN TRIỂN KHAI TRÊN VPS (Windows 7 SP1+ / Server 2012 R2+)
 =======================================================================================
 
 1. CÀI ĐẶT 1-CLICK & NÂNG CẤP (1 FILE .EXE DUY NHẤT)
@@ -27,10 +27,15 @@ Windows 7 SP1 cần có:
   ở ngày 24.85, và ghi trạng thái đệm nhẹ IOPS để VPS ổn định nhiều luồng.
 - Nếu dùng máy chủ mặc định của YouTube (a.rtmp/a.rtmps) mà lỗi kết nối 3 lần liên tiếp,
   LiveEngine tự luân phiên sang YouTube Backup Server (?backup=1) để giữ phát sóng.
-- Màn chính YoutubeLiveTool.exe quản lý tất cả pop-up nhỏ trong cùng 1 tiến trình UI.
-  Có nút "Mở tất cả pop-up" và "Xếp lưới pop-up". Đóng màn chính KHÔNG dừng luồng.
+- Màn chính YoutubeLiveTool.exe quản lý tất cả pop-up siêu gọn (248×134, lưới thông số 2×2)
+  trong cùng 1 tiến trình UI. Có nút "Mở tất cả pop-up" và "Xếp lưới pop-up". Đóng màn chính
+  KHÔNG dừng luồng; nếu đang mở pop-up hoặc có biểu tượng khay, màn chính tự ẩn để giữ nguyên
+  toàn bộ pop-up (mở lại bằng shortcut Youtube Live Tool hoặc chuột phải khay -> Mở màn chính).
+- Khi luồng đang chạy, cửa sổ Chi tiết tự khoá chỉnh sửa Video / Lịch phát / Stream key
+  để tránh xung đột; muốn sửa hãy bấm Dừng ở pop-up trước. Cài đặt chung tinh giản còn 1 nút
+  "Lưu cài đặt" duy nhất ở chân cửa sổ.
 - Bấm thu nhỏ (–) trên pop-up để ẩn xuống khay hệ thống (chấm màu theo trạng thái).
-- Toàn bộ lịch phát (Chạy ngay / Lên lịch / Dừng lúc) và nhật ký cố định theo
+- Toàn bộ lịch phát (chọn Ngày + Giờ 00-23 + Phút 00-59) và nhật ký cố định theo
   Giờ Việt Nam (UTC+7), độc lập hoàn toàn với múi giờ cài trên VPS.
 
 3. CHẾ ĐỘ WINDOWS SERVICE (VPS TỰ BẬT KHÔNG CẦN ĐĂNG NHẬP & AN TOÀN KHI RDP LOG OFF)

@@ -32,7 +32,12 @@ namespace LiveTool.Manager
 
             using (var m = InstanceLock.TryAcquire(InstanceLock.ToolName + StreamPaths.HashOf(dataDir)))
             {
-                if (m == null) { ProcessUtil.ActivateExisting(Application.ExecutablePath); return 0; }
+                if (m == null)
+                {
+                    if (!InstanceLock.SignalMainShow(dataDir))
+                        ProcessUtil.ActivateExisting(Application.ExecutablePath);
+                    return 0;
+                }
 
                 try
                 {

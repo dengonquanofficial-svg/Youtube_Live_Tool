@@ -55,6 +55,7 @@ namespace LiveTool.Ui
         public static readonly Font Body = new Font("Segoe UI", 9f);
         public static readonly Font BodyBold = MakeSemibold(9f);
         public static readonly Font Small = new Font("Segoe UI", 8.25f);
+        public static readonly Font SmallBold = MakeSemibold(8.25f);
         public static readonly Font Subtitle = MakeSemibold(10f);
         public static readonly Font Title = MakeSemibold(13f);
         public static readonly Font StatusBig = MakeSemibold(11f);

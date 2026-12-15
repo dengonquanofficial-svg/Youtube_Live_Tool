@@ -17,6 +17,7 @@ namespace LiveTool.Ui
         readonly FlatCheck _hasEnd;
         readonly WrapLabel _summary;
         bool _loading;
+        bool _locked;
         public event EventHandler Changed;
 
         public ScheduleEditor(ScheduleConfig initial)
@@ -32,13 +33,13 @@ namespace LiveTool.Ui
             _at.Margin = new Padding(0, 4, 0, 0);
 
             var vnToday = VnClock.NowDateTime.Date;
-            _start = new DateTimeBox(vnToday.AddDays(1).AddHours(8), 170);
+            _start = new DateTimeBox(vnToday.AddDays(1).AddHours(8), 248);
             var startLbl = Label("Bắt đầu lúc");
             _startRow = Add(UiKit.ButtonRow(false, startLbl, _start));
 
             _hasEnd = new FlatCheck("Dừng lúc") { Width = 96, AutoSize = false, Height = 28 };
             UiKit.Hint(_hasEnd, "Bỏ chọn: phát vĩnh viễn, chỉ dừng khi bấm Dừng.\nChọn: tới giờ này (UTC+7) luồng dừng hẳn và ngắt kết nối.");
-            _end = new DateTimeBox(vnToday.AddDays(1).AddHours(23), 170);
+            _end = new DateTimeBox(vnToday.AddDays(1).AddHours(23), 248);
             Add(UiKit.ButtonRow(false, _hasEnd, _end));
             _hasEnd.Margin = new Padding(0, 0, 0, 0);
             startLbl.Margin = new Padding(0, 0, 0, 0);
@@ -50,8 +51,18 @@ namespace LiveTool.Ui
             _at.CheckedChanged += (s, e) => { if (_at.Checked) OnChanged(); };
             _start.TextChanged += (s, e) => OnChanged();
             _end.TextChanged += (s, e) => OnChanged();
-            _hasEnd.CheckedChanged += (s, e) => { _end.Enabled = _hasEnd.Checked; OnChanged(); };
+            _hasEnd.CheckedChanged += (s, e) => { _end.Enabled = !_locked && _hasEnd.Checked; OnChanged(); };
             LoadFrom(initial ?? new ScheduleConfig());
+        }
+
+        public void SetLocked(bool locked)
+        {
+            _locked = locked;
+            _now.Enabled = !locked;
+            _at.Enabled = !locked;
+            _start.Enabled = !locked && _at.Checked;
+            _hasEnd.Enabled = !locked;
+            _end.Enabled = !locked && _hasEnd.Checked;
         }
 
         static Label Label(string text)
@@ -67,8 +78,9 @@ namespace LiveTool.Ui
             if (s.StartAt != null) _start.Value = s.StartAt.Value.ToOffset(VnClock.Offset).DateTime;
             _hasEnd.Checked = s.StopAt != null;
             if (s.StopAt != null) _end.Value = s.StopAt.Value.ToOffset(VnClock.Offset).DateTime;
-            _end.Enabled = _hasEnd.Checked;
+            _end.Enabled = !_locked && _hasEnd.Checked;
             _loading = false;
+            SetLocked(_locked);
             OnChanged();
         }
 
@@ -76,6 +88,7 @@ namespace LiveTool.Ui
         {
             if (_loading) return;
             _startRow.Visible = _at.Checked;
+            _start.Enabled = !_locked && _at.Checked;
             var errors = new List<string>();
             var s = Read(errors);
             if (errors.Count > 0)

@@ -26,6 +26,8 @@ namespace LiveTool.Core
         public bool HasAttachedPic;
         public int RotationDegrees;
         public double DurationSec;
+        public double StartSec;
+        public double AvDurationDiffSec;
         public double MaxKeyframeGapSec;
         public List<string> Issues = new List<string>();
 
@@ -81,6 +83,8 @@ namespace LiveTool.Core
         static readonly Regex RxPtsTime = new Regex(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.Compiled);
         static readonly Regex RxDisplayRotation = new Regex(@"displaymatrix:\s*rotation\s+of\s+(-?\d+(?:\.\d+)?)\s*degrees", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly Regex RxRotateMeta = new Regex(@"^\s*rotate\s*:\s*(-?\d+)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        static readonly Regex RxStartSec = new Regex(@"start:\s*([0-9.\-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxProgressTime = new Regex(@"time=(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.Compiled);
 
         public static string RunCaptureStderr(string exe, string args, int timeoutMs, out int exitCode)
         {
@@ -176,6 +180,14 @@ namespace LiveTool.Core
                 }
                 if (rules.MinDurationSec > 0 && r.DurationSec < rules.MinDurationSec)
                     r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Dài {0:0} giây, ngắn hơn mức tối thiểu {1} giây.", r.DurationSec, rules.MinDurationSec));
+                if (r.StartSec > 0.15)
+                    r.Issues.Add("Mốc thời gian bắt đầu lệch (" + r.StartSec.ToString("0.0", CultureInfo.InvariantCulture) + "s): đoạn nối lặp có thể khựng — nên bấm Chuẩn hoá.");
+                if (r.HasAudio && r.DurationSec >= 1.5)
+                {
+                    r.AvDurationDiffSec = CheckAvTailMismatch(ffmpegExe, file, r.DurationSec);
+                    if (r.AvDurationDiffSec >= 0.25)
+                        r.Issues.Add("Hình và tiếng lệch độ dài " + r.AvDurationDiffSec.ToString("0.0", CultureInfo.InvariantCulture) + "s (đoạn nối lặp sẽ khựng) — nên bấm Chuẩn hoá.");
+                }
                 if (rules.WarnPlaylistMismatch && reference != null && reference.Readable && r.Signature != reference.Signature)
                     r.Issues.Add("Khác video đầu playlist (" + reference.Short + " → " + r.Short + "): chỗ chuyển bài có thể giật hoặc mất tiếng. Bấm Chuẩn hoá để đồng bộ.");
             }
@@ -209,6 +221,13 @@ namespace LiveTool.Core
                     {
                         double sec = hh * 3600.0 + mm * 60.0 + ss;
                         if (sec >= 0 && sec <= 315360000) r.DurationSec = sec;
+                    }
+                    var mStart = RxStartSec.Match(line);
+                    if (mStart.Success)
+                    {
+                        double st;
+                        if (double.TryParse(mStart.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out st) && st >= 0 && st <= 36000)
+                            r.StartSec = st;
                     }
                     continue;
                 }
@@ -433,6 +452,38 @@ namespace LiveTool.Core
             }
             catch { return 0; }
         }
+
+        static double MeasureStreamCopyDuration(string ffmpegExe, string file, string seekArg, string mapArg)
+        {
+            int code;
+            var stderr = RunCaptureStderr(ffmpegExe,
+                "-hide_banner -nostdin -loglevel info " + seekArg + "-i " + ProcessUtil.Quote(file) + " -map " + mapArg + " -c copy -f null -",
+                10000, out code);
+            if (code != 0 || string.IsNullOrEmpty(stderr)) return -1;
+            var matches = RxProgressTime.Matches(stderr);
+            if (matches.Count == 0) return -1;
+            var last = matches[matches.Count - 1];
+            double hh, mm, ss;
+            if (double.TryParse(last.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out hh) &&
+                double.TryParse(last.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out mm) &&
+                double.TryParse(last.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out ss))
+                return hh * 3600.0 + mm * 60.0 + ss;
+            return -1;
+        }
+
+        static double CheckAvTailMismatch(string ffmpegExe, string file, double durationSec)
+        {
+            try
+            {
+                var seekArg = durationSec > 12.0 ? "-sseof -10 " : "";
+                double vSec = MeasureStreamCopyDuration(ffmpegExe, file, seekArg, "0:V:0");
+                if (vSec <= 0) return 0;
+                double aSec = MeasureStreamCopyDuration(ffmpegExe, file, seekArg, "0:a:0");
+                if (aSec <= 0) return 0;
+                return Math.Abs(vSec - aSec);
+            }
+            catch { return 0; }
+        }
     }
 
     /// <summary>Chuẩn hoá một lần: H.264 yuv420p, keyframe 2 giây, fps cố định, AAC 44.1kHz stereo.</summary>
@@ -490,9 +541,10 @@ namespace LiveTool.Core
             sb.Append(" -map 0:V:0 ").Append(addSilence ? "-map 1:a:0 -shortest" : "-map 0:a:0 -af \"aresample=44100:async=1:first_pts=0,apad\" -shortest");
             sb.AppendFormat(CultureInfo.InvariantCulture,
                 " -vf \"scale={0}:{1}:force_original_aspect_ratio=decrease,pad={0}:{1}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={2}\"", width, height, ifps);
+            var level = height > 1080 ? "5.1" : (ifps > 40 ? "4.2" : "4.1");
             sb.AppendFormat(CultureInfo.InvariantCulture,
-                " -c:v libx264 -preset veryfast -profile:v high -bf 2 -fps_mode cfr -pix_fmt yuv420p -g {0} -keyint_min {0} -sc_threshold 0 -b:v {1}k -maxrate {1}k -bufsize {2}k -x264-params nal-hrd=cbr:force-cfr=1",
-                ifps * 2, br, br * 2);
+                " -c:v libx264 -preset veryfast -profile:v high -level:v {3} -bf 2 -fps_mode cfr -pix_fmt yuv420p -g {0} -keyint_min {0} -sc_threshold 0 -b:v {1}k -maxrate {1}k -bufsize {2}k -x264-params nal-hrd=cbr:force-cfr=1:open-gop=0",
+                ifps * 2, br, br * 2, level);
             if (height >= 720)
                 sb.Append(" -colorspace bt709 -color_primaries bt709 -color_trc bt709");
             sb.Append(" -c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart -threads 2 -progress pipe:1 -nostats ");

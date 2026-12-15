@@ -152,7 +152,7 @@ namespace LiveTool.Manager
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             _open = new FluentButton("Mở", ButtonKind.Secondary) { Width = 54, Height = 26 };
-            _delete = new FluentButton("Xoá", ButtonKind.Subtle) { Width = 54, Height = 26 };
+            _delete = new FluentButton("Xoá", ButtonKind.Secondary) { Width = 54, Height = 26 };
             _open.Click += (s, e) => { var h = OpenClicked; if (h != null) h(this); };
             _delete.Click += (s, e) => { var h = DeleteClicked; if (h != null) h(this); };
             UiKit.Hint(_open, "Mở cửa sổ pop-up luồng: bắt đầu, dừng, xem chi tiết. (Hoặc nhấp đúp vào hàng.)");

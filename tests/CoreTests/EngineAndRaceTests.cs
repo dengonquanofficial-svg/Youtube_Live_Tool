@@ -382,6 +382,53 @@ namespace LiveTool.Tests
             Assert.Contains(hIo, "Máy chủ từ chối");
         }
 
+        public static void Live_Copy_Reports_Accurate_Fps(TestContext ctx)
+        {
+            var dataDir = Path.Combine(ctx.Root, "engine_fps");
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(dataDir), "FpsStream"), ctx.AppDir);
+            sp.EnsureDirs();
+
+            var validSrc = Path.Combine(ctx.Root, "media_probe", "valid.mp4");
+            var clip15 = sp.VideoPath("clip15.mp4");
+            using (var p = Process.Start(new ProcessStartInfo(ctx.FfmpegExe,
+                "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=320x240:r=15 -f lavfi -i sine=f=440:r=44100 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 30 -c:a aac -ar 44100 -ac 2 -t 2 " + ProcessUtil.Quote(clip15))
+            { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                p.WaitForExit(20000);
+                Assert.Equal(0, p.ExitCode);
+            }
+
+            // Omit Info intentionally so Engine exercises ProbeFpsFromFfmpeg as well
+            var cfg = new StreamConfig { Name = "FpsStream", RunMode = RunModes.Running, Server = "demo" };
+            cfg.SetStreamKey("TEST-KEY-FPS-1515");
+            cfg.Videos.Add(new VideoItem { File = "clip15.mp4", DurationSec = 2.0, Ok = true });
+            cfg.Save(sp);
+
+            try
+            {
+                string err;
+                Assert.True(ProcessUtil.StartEngine(sp, out err), err);
+                StreamStatus liveSt = null;
+                for (int i = 0; i < 24; i++)
+                {
+                    Thread.Sleep(500);
+                    var st = JsonFile.Read(sp.StatusFile, StreamStatus.FromDict);
+                    if (st != null && st.State == StreamStates.Live && st.Fps > 0)
+                    {
+                        liveSt = st;
+                        break;
+                    }
+                }
+                Assert.NotNull(liveSt, "LiveEngine in -c copy mode must report State=live and non-zero FPS");
+                Assert.Equal(StreamStates.Live, liveSt.State);
+                Assert.True(liveSt.Fps >= 10.0 && liveSt.Fps <= 17.0, "Expected ~15 FPS in -c copy mode, got " + liveSt.Fps);
+            }
+            finally
+            {
+                StopAndWait(sp);
+            }
+        }
+
         static void StopAndWait(StreamPaths sp)
         {
             try

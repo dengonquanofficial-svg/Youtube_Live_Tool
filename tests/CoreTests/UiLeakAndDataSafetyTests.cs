@@ -715,5 +715,390 @@ namespace LiveTool.Tests
             Assert.Equal(45, loadedRs.StallTimeoutSec);
             Assert.Equal(14, loadedRs.LogKeepDays);
         }
+
+        public static void MainForm_Close_Keeps_Popups_And_ShowEvent_Restores(TestContext ctx)
+        {
+            var isoApp = Path.Combine(ctx.Root, "main_close_app");
+            var isoData = Path.Combine(ctx.Root, "main_close_data");
+            Directory.CreateDirectory(isoApp);
+            Directory.CreateDirectory(RootPaths.StreamsDirOf(isoData));
+            Directory.CreateDirectory(RootPaths.LogsDirOf(isoData));
+            var rs = RootSettings.Load(isoData);
+            rs.ShortcutAsked = true;
+            rs.Save(isoData);
+
+            var spA = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "StreamA"), isoApp);
+            spA.EnsureDirs();
+            new StreamConfig { Name = "StreamA", RunMode = RunModes.Stopped, Server = "demo" }.Save(spA);
+
+            var spB = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "StreamB"), isoApp);
+            spB.EnsureDirs();
+            new StreamConfig { Name = "StreamB", RunMode = RunModes.Stopped, Server = "demo" }.Save(spB);
+
+            using (var mf = new MainForm(isoApp, isoData))
+            {
+                mf.ShowInTaskbar = false;
+                mf.Show();
+                Application.DoEvents();
+
+                var pfA = mf.OpenPopup(spA);
+                var pfB = mf.OpenPopup(spB);
+                Assert.NotNull(pfA);
+                Assert.NotNull(pfB);
+                Application.DoEvents();
+                Assert.Equal(2, mf.OpenPopupCount);
+                Assert.True(!pfA.IsDisposed && pfA.Visible, "Popup A should be open");
+                Assert.True(!pfB.IsDisposed && pfB.Visible, "Popup B should be open");
+
+                // 2. Clicking X on MainForm while popups are open hides MainForm instead of closing popups
+                mf.Close();
+                Application.DoEvents();
+                Assert.False(mf.IsDisposed, "MainForm must remain alive while popups are open");
+                Assert.False(mf.Visible, "MainForm must hide when closed with open popups");
+                Assert.Equal(2, mf.OpenPopupCount);
+                Assert.True(!pfA.IsDisposed && pfA.Visible, "Popup A must remain open after MainForm X");
+                Assert.True(!pfB.IsDisposed && pfB.Visible, "Popup B must remain open after MainForm X");
+
+                // 3. Reopening app signals MainShowEvent -> restores MainForm while keeping popups open
+                Assert.True(InstanceLock.SignalMainShow(isoData), "SignalMainShow must find active MainShowEvent");
+                for (int i = 0; i < 60 && !mf.Visible; i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(50);
+                }
+                Assert.True(mf.Visible, "MainForm must reappear when SignalMainShow is signaled");
+                Assert.True(!pfA.IsDisposed && !pfB.IsDisposed && mf.OpenPopupCount == 2);
+
+                // 4. Closing MainForm a second time hides again (verifying AutoReset + persistent wait handle)
+                mf.Close();
+                Application.DoEvents();
+                Assert.False(mf.IsDisposed);
+                Assert.False(mf.Visible);
+
+                // 5. Closing popup 1 leaves MainForm alive and popup 2 open
+                pfA.Close();
+                Application.DoEvents();
+                Assert.False(mf.IsDisposed, "MainForm must stay alive while popup B is still open");
+                Assert.Equal(1, mf.OpenPopupCount);
+                Assert.True(!pfB.IsDisposed && pfB.Visible);
+
+                // 6. Closing last popup while MainForm is hidden disposes MainForm cleanly
+                pfB.Close();
+                for (int i = 0; i < 40 && !mf.IsDisposed; i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(25);
+                }
+                Assert.True(mf.IsDisposed, "MainForm must exit cleanly when the last popup closes");
+            }
+
+            // 7. QuitEvent force-closes hidden MainForm and open popups without stopping active streams
+            var cfgA = StreamConfig.Load(spA);
+            cfgA.RunMode = RunModes.Running;
+            cfgA.Save(spA);
+
+            using (var mf2 = new MainForm(isoApp, isoData))
+            {
+                mf2.ShowInTaskbar = false;
+                mf2.Show();
+                Application.DoEvents();
+                var pf2 = mf2.OpenPopup(spA);
+                Assert.NotNull(pf2);
+                Application.DoEvents();
+
+                mf2.Close();
+                Application.DoEvents();
+                Assert.False(mf2.IsDisposed);
+                Assert.False(mf2.Visible);
+
+                EventWaitHandle quitEv;
+                Assert.True(EventWaitHandle.TryOpenExisting(InstanceLock.MainQuitEventName(isoApp), out quitEv));
+                using (quitEv) quitEv.Set();
+
+                for (int i = 0; i < 60 && (!mf2.IsDisposed || !pf2.IsDisposed); i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(50);
+                }
+                Assert.True(mf2.IsDisposed, "MainQuitEvent must close hidden MainForm");
+                Assert.True(pf2.IsDisposed, "MainQuitEvent must close open popups");
+                Assert.Equal(RunModes.Running, StreamConfig.Load(spA).RunMode, "MainQuitEvent must not stop active stream RunMode");
+            }
+        }
+
+        static IEnumerable<Control> WalkControls(Control root)
+        {
+            if (root == null) yield break;
+            foreach (Control c in root.Controls)
+            {
+                yield return c;
+                foreach (var child in WalkControls(c))
+                    yield return child;
+            }
+        }
+
+        public static void DetailsLock_CompactPopup_UnifiedSettings_And_TimePicker(TestContext ctx)
+        {
+            // 1. DateTimeBox (Date + Hour + Minute) & ScheduleEditor
+            using (var host = new Form())
+            {
+                var dtb = new DateTimeBox(new DateTime(2026, 12, 25, 8, 15, 0));
+                int changedCount = 0;
+                dtb.TextChanged += (s, e) => changedCount++;
+                host.Controls.Add(dtb);
+                host.CreateControl();
+
+                dtb.Hour = 22;
+                dtb.Minute = 45;
+                Assert.True(changedCount >= 2, "Changing Hour and Minute must raise TextChanged");
+                Assert.Equal(22, dtb.Hour);
+                Assert.Equal(45, dtb.Minute);
+                Assert.Equal(new DateTime(2026, 12, 25, 22, 45, 0), dtb.Value);
+                Assert.Equal("25/12/2026 22:45", dtb.Text);
+            }
+
+            var futureDay = VnClock.NowDateTime.Date.AddDays(3);
+            var startIso = futureDay.ToString("yyyy-MM-dd") + "T09:30:00+07:00";
+            var endIso = futureDay.ToString("yyyy-MM-dd") + "T21:15:00+07:00";
+            using (var seHost = new Form())
+            {
+                var se = new ScheduleEditor(new ScheduleConfig
+                {
+                    Kind = ScheduleConfig.KindOnce,
+                    OnceStart = startIso,
+                    OnceEnd = endIso
+                });
+                seHost.Controls.Add(se);
+                seHost.CreateControl();
+
+                var boxes = WalkControls(se).OfType<DateTimeBox>().ToList();
+                Assert.Equal(2, boxes.Count, "ScheduleEditor must have 2 DateTimeBox controls");
+                Assert.Equal(futureDay.ToString("dd/MM/yyyy") + " 09:30", boxes[0].Text);
+                Assert.Equal(futureDay.ToString("dd/MM/yyyy") + " 21:15", boxes[1].Text);
+
+                boxes[0].Hour = 10;
+                boxes[0].Minute = 5;
+                var errs = new List<string>();
+                var readSched = se.Read(errs);
+                Assert.Equal(0, errs.Count, errs.Count > 0 ? errs[0] : "");
+                Assert.Contains(readSched.OnceStart, futureDay.ToString("yyyy-MM-dd") + "T10:05:00+07:00");
+                Assert.Contains(readSched.OnceEnd, futureDay.ToString("yyyy-MM-dd") + "T21:15:00+07:00");
+            }
+
+            // 2 & 3 & 5. Compact StreamPopupForm + DetailsForm lock when active & bordered folder buttons
+            var isoData = Path.Combine(ctx.Root, "ui_polish_data");
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "PolishStream"), ctx.AppDir);
+            sp.EnsureDirs();
+            RootSettings.Load(isoData).Save(isoData);
+            var cfg = new StreamConfig { Name = "PolishStream", RunMode = RunModes.Running, Server = "demo" };
+            cfg.SetStreamKey("TEST-KEY-POLISH-1234");
+            cfg.Save(sp);
+
+            using (var popup = new StreamPopupForm(sp, cfg, -1, null))
+            {
+                popup.CreateControl();
+                Assert.True(popup.ClientSize.Width <= Theme.Scale(popup, 260), "Popup width must stay compact: " + popup.ClientSize.Width);
+                Assert.True(popup.ClientSize.Height <= Theme.Scale(popup, 150), "Popup height must stay compact: " + popup.ClientSize.Height);
+                var pills = WalkControls(popup).OfType<StatusPill>().ToList();
+                Assert.Equal(1, pills.Count, "Compact popup must show 1 StatusPill");
+                popup.ApplySnapshot(StreamRepository.Load(sp));
+
+                using (var det = new DetailsForm(popup))
+                {
+                    det.CreateControl();
+                    Assert.True(det.IsLocked, "DetailsForm must lock editing when stream RunMode != Stopped");
+
+                    var vEditor = WalkControls(det).OfType<VideoListEditor>().FirstOrDefault();
+                    Assert.NotNull(vEditor);
+                    Assert.True(vEditor.IsLocked, "VideoListEditor must be locked");
+                    var vButtons = WalkControls(vEditor).OfType<FluentButton>().ToList();
+                    Assert.True(vButtons.Count >= 7);
+                    foreach (var b in vButtons)
+                        Assert.False(b.Enabled, "Video editor button should be disabled when locked: " + b.Text);
+                    var lv = WalkControls(vEditor).OfType<FlatListView>().FirstOrDefault();
+                    Assert.NotNull(lv);
+                    Assert.False(lv.AllowDrop, "Drag-drop must be disabled when locked");
+
+                    var sEditor = WalkControls(det).OfType<ScheduleEditor>().FirstOrDefault();
+                    Assert.NotNull(sEditor);
+                    foreach (var r in WalkControls(sEditor).OfType<FlatRadio>()) Assert.False(r.Enabled);
+                    foreach (var c in WalkControls(sEditor).OfType<FlatCheck>()) Assert.False(c.Enabled);
+                    foreach (var d in WalkControls(sEditor).OfType<DateTimeBox>()) Assert.False(d.Enabled);
+
+                    var detButtons = WalkControls(det).OfType<FluentButton>().ToList();
+                    var saveSchedBtn = detButtons.First(b => b.Text == "Lưu lịch");
+                    var saveKeyBtn = detButtons.First(b => b.Text == "Lưu");
+                    var showKeyBtn = detButtons.First(b => b.Text == "Hiện");
+                    var streamFolderBtn = detButtons.First(b => b.Text == "Mở thư mục luồng");
+                    var logFolderBtn = detButtons.First(b => b.Text == "Mở thư mục log");
+                    var copyLogBtn = detButtons.First(b => b.Text == "Sao chép");
+
+                    Assert.False(saveSchedBtn.Enabled, "Save schedule must be disabled when locked");
+                    Assert.False(saveKeyBtn.Enabled, "Save key must be disabled when locked");
+                    Assert.True(showKeyBtn.Enabled, "View/Show key button must remain enabled when locked");
+                    Assert.True(streamFolderBtn.Enabled && logFolderBtn.Enabled && copyLogBtn.Enabled);
+                    Assert.Equal(ButtonKind.Secondary, streamFolderBtn.Kind);
+                    Assert.Equal(ButtonKind.Secondary, logFolderBtn.Kind);
+
+                    var keyInput = WalkControls(det).OfType<InputBox>().First(ib => ib.Password);
+                    Assert.True(keyInput.ReadOnly, "Stream key input must be ReadOnly when locked");
+
+                    // Stop stream -> DetailsForm unlocks editing
+                    cfg.RunMode = RunModes.Stopped;
+                    cfg.Save(sp);
+                    det.RefreshStatus(false);
+
+                    Assert.False(det.IsLocked, "DetailsForm must unlock when stopped");
+                    Assert.False(vEditor.IsLocked);
+                    Assert.True(vButtons.First(b => b.Text == "+ Thêm video").Enabled);
+                    Assert.True(saveSchedBtn.Enabled);
+                    Assert.True(saveKeyBtn.Enabled);
+                    Assert.False(keyInput.ReadOnly);
+                }
+            }
+
+            // 4. GlobalSettingsForm: exactly 1 Save button and bordered Secondary folder buttons
+            using (var gs = new GlobalSettingsForm(ctx.AppDir, isoData))
+            {
+                gs.CreateControl();
+                var allBtns = WalkControls(gs).OfType<FluentButton>().ToList();
+                var saveBtns = allBtns.Where(b => b.Text.StartsWith("Lưu", StringComparison.OrdinalIgnoreCase)).ToList();
+                Assert.Equal(1, saveBtns.Count, "GlobalSettingsForm must have exactly 1 Save button");
+                Assert.Equal("Lưu cài đặt", saveBtns[0].Text);
+
+                var dataFolderBtn = allBtns.First(b => b.Text == "Mở thư mục dữ liệu");
+                var appFolderBtn = allBtns.First(b => b.Text == "Mở thư mục chương trình");
+                Assert.Equal(ButtonKind.Secondary, dataFolderBtn.Kind);
+                Assert.Equal(ButtonKind.Secondary, appFolderBtn.Kind);
+                Assert.Equal(0, allBtns.Count(b => b.Kind == ButtonKind.Subtle), "GlobalSettingsForm must not have borderless Subtle buttons");
+                Assert.True(allBtns.Any(b => b.Text == "Dọn log ngay"));
+                Assert.True(allBtns.Any(b => b.Text == "Mặc định"));
+            }
+        }
+
+        static void AuditFormButtons(Form f, string tag)
+        {
+            f.PerformLayout();
+            Application.DoEvents();
+            var checkedParents = new HashSet<Control>();
+            var stack = new Stack<Control>();
+            stack.Push(f);
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                foreach (Control child in cur.Controls)
+                {
+                    if (!child.Visible) continue;
+                    var btn = child as FluentButton;
+                    if (btn != null)
+                    {
+                        var p = btn.Parent;
+                        Assert.NotNull(p);
+                        Assert.True(btn.Left >= 0, tag + ": button [" + btn.Text + "] Left < 0 (" + btn.Left + ")");
+                        Assert.True(btn.Top >= 0, tag + ": button [" + btn.Text + "] Top < 0 (" + btn.Top + ")");
+                        Assert.True(btn.Right <= p.ClientSize.Width, tag + ": button [" + btn.Text + "] clipped on right (" + btn.Right + " > " + p.ClientSize.Width + ")");
+                        Assert.True(btn.Bottom <= p.ClientSize.Height, tag + ": button [" + btn.Text + "] clipped on bottom (" + btn.Bottom + " > " + p.ClientSize.Height + ")");
+                        var textW = TextRenderer.MeasureText(btn.Text, btn.Font, new Size(int.MaxValue, btn.Height),
+                            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+                        Assert.True(textW + 8 <= btn.Width, tag + ": text truncated in button [" + btn.Text + "] (" + textW + "+8 > " + btn.Width + ")");
+
+                        if (checkedParents.Add(p))
+                        {
+                            var siblings = p.Controls.Cast<Control>().Where(c => c.Visible && (c is FluentButton || c is InputBox)).ToList();
+                            for (int i = 0; i < siblings.Count; i++)
+                            {
+                                Assert.True(siblings[i].Right <= p.ClientSize.Width, tag + ": control clipped in parent (" + siblings[i].Right + " > " + p.ClientSize.Width + ")");
+                                for (int j = i + 1; j < siblings.Count; j++)
+                                    Assert.False(siblings[i].Bounds.IntersectsWith(siblings[j].Bounds),
+                                        tag + ": overlapping controls [" + siblings[i].Text + "] and [" + siblings[j].Text + "]");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        stack.Push(child);
+                    }
+                }
+            }
+        }
+
+        public static void Audit_All_Forms_No_Button_Clipping(TestContext ctx)
+        {
+            var isoApp = ctx.AppDir;
+            var isoData = Path.Combine(ctx.Root, "audit_btn_data");
+            Directory.CreateDirectory(RootPaths.StreamsDirOf(isoData));
+            Directory.CreateDirectory(RootPaths.LogsDirOf(isoData));
+            var rs = RootSettings.Load(isoData);
+            rs.ShortcutAsked = true;
+            rs.Save(isoData);
+
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "AuditStream"), isoApp);
+            sp.EnsureDirs();
+            var cfg = new StreamConfig { Name = "AuditStream", RunMode = RunModes.Stopped, Server = "demo" };
+            cfg.SetStreamKey("TEST-KEY-AUDIT-1234");
+            cfg.Videos.Add(new VideoItem { File = "v1.mp4", DurationSec = 10, Info = "640x360 30fps H.264 / AAC 44.1kHz", Ok = true });
+            cfg.Save(sp);
+
+            Action<Form, Action> checkOffscreen = (form, extra) =>
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-3200, -3200);
+                form.ShowInTaskbar = false;
+                form.Show();
+                Application.DoEvents();
+                extra();
+            };
+
+            using (var mf = new MainForm(isoApp, isoData))
+                checkOffscreen(mf, () =>
+                {
+                    AuditFormButtons(mf, "MainForm.Default");
+                    mf.Size = mf.MinimumSize;
+                    AuditFormButtons(mf, "MainForm.MinSize");
+                });
+
+            using (var pf = new StreamPopupForm(sp, cfg, -1, null))
+                checkOffscreen(pf, () => AuditFormButtons(pf, "StreamPopupForm"));
+
+            using (var pf2 = new StreamPopupForm(sp, cfg, -1, null))
+            using (var det = new DetailsForm(pf2))
+                checkOffscreen(det, () =>
+                {
+                    for (int tab = 0; tab < 4; tab++)
+                    {
+                        det.SelectPage(tab);
+                        AuditFormButtons(det, "DetailsForm.Default.Tab" + tab);
+                    }
+                    det.Size = det.MinimumSize;
+                    for (int tab = 0; tab < 4; tab++)
+                    {
+                        det.SelectPage(tab);
+                        AuditFormButtons(det, "DetailsForm.MinSize.Tab" + tab);
+                    }
+                });
+
+            using (var gs = new GlobalSettingsForm(isoApp, isoData))
+                checkOffscreen(gs, () =>
+                {
+                    AuditFormButtons(gs, "GlobalSettingsForm.Default");
+                    gs.Size = gs.MinimumSize;
+                    AuditFormButtons(gs, "GlobalSettingsForm.MinSize");
+                });
+
+            using (var add = new AddStreamDialog(isoApp, isoData))
+                checkOffscreen(add, () =>
+                {
+                    AuditFormButtons(add, "AddStreamDialog.Default");
+                    add.Size = add.MinimumSize;
+                    AuditFormButtons(add, "AddStreamDialog.MinSize");
+                });
+
+            using (var sf = new SetupForm())
+                checkOffscreen(sf, () => AuditFormButtons(sf, "SetupForm"));
+
+            var sum = new UninstallSummary { AppDir = isoApp, DataDir = isoData, StreamCount = 1, RunningCount = 0, VideoCount = 1, TotalDataBytes = 1024 };
+            using (var uf = new UninstallForm(sum))
+                checkOffscreen(uf, () => AuditFormButtons(uf, "UninstallForm"));
+        }
     }
 }

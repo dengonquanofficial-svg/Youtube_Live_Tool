@@ -33,8 +33,13 @@ namespace LiveTool.Manager
         Icon _appIcon;
         EventWaitHandle _quitEvent;
         RegisteredWaitHandle _quitWait;
+        EventWaitHandle _showEvent;
+        RegisteredWaitHandle _showWait;
         int _scanning;
         bool _closingConfirmed;
+        bool _forceQuit;
+        bool _mainHiddenByUser;
+        bool _exiting;
 
         public MainForm(string appDir, string dataDir)
         {
@@ -44,7 +49,7 @@ namespace LiveTool.Manager
             Text = AppMode.IsPreview ? "Youtube Live Tool · Preview" : "Youtube Live Tool";
             StartPosition = FormStartPosition.CenterScreen;
             Size = new Size(1040, 580);
-            MinimumSize = new Size(880, 380);
+            MinimumSize = new Size(920, 400);
             try { _appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = _appIcon; } catch { }
 
             Panel scroller;
@@ -55,7 +60,7 @@ namespace LiveTool.Manager
             var head = new Panel { Height = 46, BackColor = Theme.Window };
             var title = new Label { Text = "Luồng live", Font = Theme.Title, AutoSize = true, Location = new Point(0, 0), BackColor = Theme.Window };
             _summary = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoSize = true, Location = new Point(1, 26), BackColor = Theme.Window };
-            _clockLabel = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoSize = true, Location = new Point(112, 6), BackColor = Theme.Window, UseMnemonic = false };
+            _clockLabel = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoSize = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(112, 6), Size = new Size(260, 18), BackColor = Theme.Window, UseMnemonic = false };
             UpdateVnClock();
 
             var add = new FluentButton("+ Thêm luồng", ButtonKind.Primary);
@@ -68,7 +73,7 @@ namespace LiveTool.Manager
             settings.Click += (s, e) => OpenSettings();
             UiKit.Hint(title, "Màn chính chỉ để xem, thêm và xoá luồng, hoặc mở pop-up điều khiển từng luồng. Đóng màn chính không ảnh hưởng luồng đang chạy.");
             UiKit.Hint(_clockLabel, "Đồng hồ chuẩn Việt Nam (UTC+7 cố định), không phụ thuộc múi giờ Windows của VPS.");
-            UiKit.Hint(openAll, "Mở cửa sổ pop-up nhỏ (300×178) cho toàn bộ luồng (tối đa 30 pop-up cùng lúc).");
+            UiKit.Hint(openAll, "Mở cửa sổ pop-up nhỏ gọn cho toàn bộ luồng (tối đa " + MaxPopups + " pop-up cùng lúc).");
             UiKit.Hint(tileAll, "Sắp xếp gọn toàn bộ pop-up đang mở thành lưới trên màn hình.");
 
             var buttons = UiKit.ButtonRow(true, add, openAll, tileAll, settings);
@@ -76,7 +81,13 @@ namespace LiveTool.Manager
             head.Controls.Add(_summary);
             head.Controls.Add(_clockLabel);
             head.Controls.Add(buttons);
-            head.Layout += (s, e) => buttons.Location = new Point(head.Width - buttons.Width, 6);
+            head.Layout += (s, e) =>
+            {
+                buttons.Location = new Point(Math.Max(0, head.Width - buttons.Width), 6);
+                int cx = title.Right + Theme.Scale(head, 10);
+                int cw = Math.Max(Theme.Scale(head, 60), buttons.Left - cx - Theme.Scale(head, 8));
+                _clockLabel.SetBounds(cx, 6, cw, Theme.Scale(head, 18));
+            };
             _page.Add(head);
 
             if (AppMode.IsPreview)
@@ -129,6 +140,14 @@ namespace LiveTool.Manager
                 if (!created) _quitEvent.Reset();
             }
             catch { }
+
+            try
+            {
+                bool created;
+                _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, InstanceLock.MainShowEventName(_dataDir), out created);
+                if (!created) _showEvent.Reset();
+            }
+            catch { }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -146,14 +165,55 @@ namespace LiveTool.Manager
                 }
                 catch { }
             }
+            if (_showEvent != null && _showWait == null)
+            {
+                try
+                {
+                    _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, (state, timedOut) =>
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                            try { BeginInvoke((Action)ShowMainWindow); } catch { }
+                    }, null, -1, false);
+                }
+                catch { }
+            }
         }
 
         /// <summary>Đóng UI êm khi bộ cài hoặc bộ gỡ yêu cầu (không hiện hộp thoại hỏi, không dừng LiveEngine).</summary>
         public void CloseSilently()
         {
             if (IsDisposed) return;
+            _forceQuit = true;
             _closingConfirmed = true;
             Close();
+        }
+
+        void HideMainWindow()
+        {
+            if (IsDisposed) return;
+            _mainHiddenByUser = true;
+            _clockTimer.Stop();
+            Hide();
+        }
+
+        /// <summary>Hiện lại màn chính khi đã ẩn do còn pop-up mở.</summary>
+        public void ShowMainWindow()
+        {
+            if (IsDisposed) return;
+            _mainHiddenByUser = false;
+            if (!Visible) Show();
+            if (IsHandleCreated)
+            {
+                if (WindowState == FormWindowState.Minimized)
+                    Native.ShowWindow(Handle, Native.SW_RESTORE);
+                else
+                    Native.ShowWindow(Handle, Native.SW_SHOW);
+                Native.SetForegroundWindow(Handle);
+            }
+            Activate();
+            UpdateVnClock();
+            _clockTimer.Start();
+            RefreshAllAsync();
         }
 
         void UpdateVnClock()
@@ -170,7 +230,7 @@ namespace LiveTool.Manager
 
         public void RefreshAllAsync()
         {
-            bool hasOpenPopups = _popups.Count > 0;
+            bool hasOpenPopups = OpenPopupCount > 0;
             bool mainVisible = Visible && WindowState != FormWindowState.Minimized;
             if (!mainVisible && !hasOpenPopups) return;
 
@@ -255,6 +315,28 @@ namespace LiveTool.Manager
             if (needLayout) _page.PerformLayout();
         }
 
+        StreamPopupForm CreateAndShowPopup(StreamPaths p, StreamConfig cfg, int detailsPage, bool activate)
+        {
+            var pf = new StreamPopupForm(p, cfg, detailsPage, RefreshAllAsync, ShowMainWindow);
+            var key = p.Dir;
+            pf.FormClosed += (s, e) => OnPopupClosed(key);
+            _popups[key] = pf;
+            pf.Show();
+            if (activate) pf.Activate();
+            return pf;
+        }
+
+        void OnPopupClosed(string key)
+        {
+            _popups.Remove(key);
+            if (!_exiting && _mainHiddenByUser && OpenPopupCount == 0 && !IsDisposed)
+            {
+                _forceQuit = true;
+                _closingConfirmed = true;
+                Close();
+            }
+        }
+
         public StreamPopupForm OpenPopup(StreamPaths p, int detailsPage = -1)
         {
             StreamPopupForm existing;
@@ -279,12 +361,7 @@ namespace LiveTool.Manager
                 return null;
             }
 
-            var pf = new StreamPopupForm(p, cfg, detailsPage, RefreshAllAsync);
-            pf.FormClosed += (s, e) => _popups.Remove(p.Dir);
-            _popups[p.Dir] = pf;
-            pf.Show();
-            pf.Activate();
-            return pf;
+            return CreateAndShowPopup(p, cfg, detailsPage, true);
         }
 
         public void OpenAllPopups()
@@ -303,11 +380,7 @@ namespace LiveTool.Manager
                     continue;
                 }
                 if (OpenPopupCount >= MaxPopups) { hitLimit = true; break; }
-                var pf = new StreamPopupForm(e.Paths, e.Config, -1, RefreshAllAsync);
-                var key = e.Paths.Dir;
-                pf.FormClosed += (s, ev) => _popups.Remove(key);
-                _popups[key] = pf;
-                pf.Show();
+                CreateAndShowPopup(e.Paths, e.Config, -1, false);
                 opened++;
             }
             if (opened == 0)
@@ -346,8 +419,15 @@ namespace LiveTool.Manager
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (!_closingConfirmed && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
+            if (!_forceQuit && !_closingConfirmed && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
             {
+                if (OpenPopupCount > 0)
+                {
+                    e.Cancel = true;
+                    HideMainWindow();
+                    return;
+                }
+
                 int running = 0, scheduled = 0;
                 foreach (var s in StreamRepository.Scan(_appDir, _dataDir))
                 {
@@ -373,6 +453,7 @@ namespace LiveTool.Manager
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            _exiting = true;
             _timer.Stop();
             _clockTimer.Stop();
             foreach (var pf in _popups.Values.ToArray())
@@ -391,6 +472,8 @@ namespace LiveTool.Manager
             {
                 if (_quitWait != null) { try { _quitWait.Unregister(null); } catch { } _quitWait = null; }
                 if (_quitEvent != null) { try { _quitEvent.Dispose(); } catch { } _quitEvent = null; }
+                if (_showWait != null) { try { _showWait.Unregister(null); } catch { } _showWait = null; }
+                if (_showEvent != null) { try { _showEvent.Dispose(); } catch { } _showEvent = null; }
                 if (_appIcon != null) { try { _appIcon.Dispose(); } catch { } _appIcon = null; }
                 _timer.Dispose();
                 _clockTimer.Dispose();

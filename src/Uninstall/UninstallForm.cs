@@ -7,7 +7,7 @@ using LiveTool.Ui;
 
 namespace LiveTool.Uninstall
 {
-    sealed class UninstallForm : Form
+    public sealed class UninstallForm : Form
     {
         readonly UninstallSummary _sum;
         readonly FlatCheck _deleteData;

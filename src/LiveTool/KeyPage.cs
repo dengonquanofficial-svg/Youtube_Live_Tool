@@ -12,6 +12,8 @@ namespace LiveTool.Manager
         readonly InputBox _key;
         readonly WrapLabel _keyWarn;
         readonly WrapLabel _serverLabel;
+        readonly FluentButton _save;
+        bool _locked;
 
         public KeyPage(StreamPopupForm f)
         {
@@ -24,13 +26,20 @@ namespace LiveTool.Manager
             var key = f.Cfg.GetStreamKey();
             _key = UiKit.TextBox(key ?? "", 270);
             _key.Password = true;
-            var show = new FluentButton("Hiện", ButtonKind.Secondary) { Width = 62 };
+            var show = new FluentButton("Hiện", ButtonKind.Secondary);
+            show.Width = Math.Max(62, show.Width);
             show.Click += (s, e) => { _key.Password = !_key.Password; show.Text = _key.Password ? "Hiện" : "Ẩn"; };
             var keyBox = new Panel { Height = _key.Height, Width = 340, BackColor = Theme.Card };
-            _key.Location = new Point(0, 0);
-            show.SetBounds(278, 0, 62, _key.Height);
             keyBox.Controls.Add(_key);
             keyBox.Controls.Add(show);
+            keyBox.Layout += (s, e) =>
+            {
+                int gap = Theme.Scale(keyBox, 8);
+                int btnW = show.Width;
+                int boxW = Math.Max(Theme.Scale(keyBox, 100), keyBox.ClientSize.Width - btnW - gap);
+                _key.SetBounds(0, 0, boxW, keyBox.ClientSize.Height);
+                show.SetBounds(keyBox.ClientSize.Width - btnW, 0, btnW, keyBox.ClientSize.Height);
+            };
             card.Add(new SettingRow("Stream key", "Lấy trong YouTube Studio → Phát trực tiếp. Key được mã hoá trong config.json và luôn được che trong log.", keyBox, 340));
             _keyWarn = card.Add(UiKit.Desc("Không giải mã được key đã lưu (khác tài khoản/máy?). Hãy nhập lại."));
             _keyWarn.ForeColor = Theme.Danger;
@@ -40,9 +49,16 @@ namespace LiveTool.Manager
             RefreshServer();
             VisibleChanged += (s, e) => { if (Visible) RefreshServer(); };
 
-            var save = new FluentButton("Lưu", ButtonKind.Primary);
-            save.Click += (s, e) => Save();
-            card.Add(UiKit.ButtonRow(false, save));
+            _save = new FluentButton("Lưu", ButtonKind.Primary);
+            _save.Click += (s, e) => Save();
+            card.Add(UiKit.ButtonRow(false, _save));
+        }
+
+        public void SetLocked(bool locked)
+        {
+            _locked = locked;
+            _key.ReadOnly = locked;
+            _save.Enabled = !locked;
         }
 
         public void RefreshServer()
@@ -53,6 +69,7 @@ namespace LiveTool.Manager
 
         void Save()
         {
+            if (_locked || _f.IsStreamActive) return;
             var key = _key.Text.Trim();
             if (key.Length == 0) { FluentDialog.Error(FindForm(), "Thiếu stream key", "Hãy nhập stream key."); return; }
             if (key.IndexOfAny(new[] { ' ', '\t', '/', '\\', '"' }) >= 0) { FluentDialog.Error(FindForm(), "Stream key không hợp lệ", "Key không được chứa dấu cách, / hoặc \\."); return; }

@@ -12,17 +12,16 @@ using LiveTool.Ui;
 namespace LiveTool.Manager
 {
     /// <summary>
-    /// Cửa sổ pop-up nhỏ của một luồng (300×178) chạy chung tiến trình UI với MainForm.
-    /// Nhận snapshot từ quét nền của MainForm; bấm X khi đang phát giữ đúng 2 nút ("Dừng luồng và đóng" / "Huỷ");
-    /// thu nhỏ (–) xuống khay hệ thống vẫn tiếp tục phát.
+    /// Cửa sổ pop-up siêu gọn của một luồng (248×134) chạy chung tiến trình UI với MainForm:
+    /// hàng 1 gồm tên luồng căn trái + trạng thái màu căn phải; giữa là lưới thông số 2×2; dưới cùng là các nút thao tác.
     /// </summary>
     public sealed class StreamPopupForm : Form
     {
         internal readonly StreamPaths P;
         internal StreamConfig Cfg;
         readonly Action _requestRefresh;
-        readonly StatusDot _dot;
-        readonly Label _name, _state, _mode, _line1, _line2;
+        readonly Label _name;
+        readonly StatusPill _statusPill;
         readonly FluentButton _start, _stop, _details;
         readonly Dictionary<string, Label> _m = new Dictionary<string, Label>();
         readonly NotifyIcon _tray;
@@ -37,10 +36,12 @@ namespace LiveTool.Manager
         bool _normalizing;
         DateTime _cfgStamp = DateTime.MinValue;
 
-        /// <summary>Đặt true khi MainForm đóng sau khi người dùng xác nhận: đóng mọi pop-up mà không dừng luồng.</summary>
+        /// <summary>Đặt true khi MainForm đóng để thoát UI: đóng mọi pop-up mà không dừng luồng.</summary>
         public bool ForceCloseWithoutStopping { get; set; }
 
-        public StreamPopupForm(StreamPaths p, StreamConfig cfg, int detailsPage, Action requestRefresh)
+        internal bool IsStreamActive { get { return Cfg.RunMode != RunModes.Stopped || ProcessUtil.IsEngineRunning(P); } }
+
+        public StreamPopupForm(StreamPaths p, StreamConfig cfg, int detailsPage, Action requestRefresh, Action showMain = null)
         {
             P = p;
             Cfg = cfg;
@@ -52,47 +53,86 @@ namespace LiveTool.Manager
             Text = title;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
-            ClientSize = new Size(300, 178);
+            ClientSize = new Size(248, 134);
             StartPosition = FormStartPosition.Manual;
             try { _baseIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = _baseIcon; } catch { }
 
-            const int pad = 12, w = 276;
-            _dot = new StatusDot(10) { Location = new Point(pad, 14), BackColor = Theme.Window };
-            _name = new Label { Text = title, Font = Theme.Subtitle, AutoEllipsis = true, UseMnemonic = false, Location = new Point(pad + 16, 8), Size = new Size(w - 16, 20) };
-            _mode = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleRight, Location = new Point(pad + w - 80, 30), Size = new Size(80, 18) };
-            _state = new Label { Font = Theme.BodyBold, AutoEllipsis = true, UseMnemonic = false, Location = new Point(pad + 16, 30), Size = new Size(w - 16 - 84, 18) };
+            const int pad = 8, w = 232;
+            _name = new Label
+            {
+                Text = title,
+                Font = Theme.BodyBold,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Location = new Point(pad, 8),
+                Size = new Size(126, 20)
+            };
+            _statusPill = new StatusPill
+            {
+                Text = "Đã dừng",
+                StatusColor = Theme.Black,
+                Height = 20,
+                Location = new Point(pad + w - 76, 8)
+            };
             UiKit.Hint(_name, title + "\n" + p.Dir);
-            Controls.AddRange(new Control[] { _dot, _name, _mode, _state });
+            Controls.Add(_name);
+            Controls.Add(_statusPill);
 
-            var strip = new Panel { Location = new Point(pad, 54), Size = new Size(w, 40), BackColor = Theme.Subtle };
-            strip.Paint += (s, e) => { using (var pen = new Pen(Theme.CardBorder)) e.Graphics.DrawRectangle(pen, 0, 0, strip.Width - 1, strip.Height - 1); };
+            var strip = new Panel { Location = new Point(pad, 34), Size = new Size(w, 58), BackColor = Theme.Subtle };
+            strip.Paint += (s, e) =>
+            {
+                int midX = strip.Width / 2;
+                int midY = strip.Height / 2;
+                using (var pen = new Pen(Theme.CardBorder))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, strip.Width - 1, strip.Height - 1);
+                    e.Graphics.DrawLine(pen, midX, 1, midX, strip.Height - 2);
+                    e.Graphics.DrawLine(pen, 1, midY, strip.Width - 2, midY);
+                }
+            };
             var keys = new[] { "FPS", "Bitrate", "Tốc độ", "Đã phát" };
-            var widths = new[] { 46, 78, 58, w - 46 - 78 - 58 };
-            int x = 0;
+            int colW = w / 2, rowH = 29;
             for (int i = 0; i < keys.Length; i++)
             {
-                var kl = new Label { Text = keys[i], Font = Theme.Small, ForeColor = Theme.SubText, AutoSize = false, Location = new Point(x + 8, 3), Size = new Size(widths[i] - 8, 15), BackColor = Theme.Subtle };
-                var vl = new Label { Text = "–", Font = Theme.BodyBold, AutoSize = false, AutoEllipsis = true, Location = new Point(x + 8, 18), Size = new Size(widths[i] - 8, 18), BackColor = Theme.Subtle, UseMnemonic = false };
+                int col = i % 2, row = i / 2;
+                int cx = col * colW, cy = row * rowH;
+                var kl = new Label
+                {
+                    Text = keys[i],
+                    Font = Theme.Small,
+                    ForeColor = Theme.SubText,
+                    AutoSize = false,
+                    Location = new Point(cx + 6, cy + 1),
+                    Size = new Size(colW - 10, 13),
+                    BackColor = Theme.Subtle,
+                    UseMnemonic = false
+                };
+                var vl = new Label
+                {
+                    Text = "–",
+                    Font = Theme.BodyBold,
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    Location = new Point(cx + 6, cy + 13),
+                    Size = new Size(colW - 10, 15),
+                    BackColor = Theme.Subtle,
+                    UseMnemonic = false
+                };
                 strip.Controls.Add(kl);
                 strip.Controls.Add(vl);
                 _m[keys[i]] = vl;
-                x += widths[i];
             }
             UiKit.Hint(_m["Tốc độ"], "1.00x là chuẩn. Dưới 0.95x kéo dài: mạng hoặc ổ đĩa yếu.");
             UiKit.Hint(_m["Đã phát"], "ngày:giờ:phút:giây kể từ lần kết nối gần nhất.");
             Controls.Add(strip);
 
-            _line1 = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoEllipsis = true, UseMnemonic = false, Location = new Point(pad, 99), Size = new Size(w, 16) };
-            _line2 = new Label { Font = Theme.Small, ForeColor = Theme.SubText, AutoEllipsis = true, UseMnemonic = false, Location = new Point(pad, 116), Size = new Size(w, 16) };
-            Controls.Add(_line1);
-            Controls.Add(_line2);
-
-            _start = new FluentButton("Bắt đầu", ButtonKind.Primary) { Width = 80 };
-            _stop = new FluentButton("Dừng", ButtonKind.Secondary) { Width = 64 };
-            _details = new FluentButton("Chi tiết", ButtonKind.Secondary) { Width = 72 };
-            _start.Location = new Point(pad, 140);
-            _stop.Location = new Point(pad + 86, 140);
-            _details.Location = new Point(pad + w - 72, 140);
+            _start = new FluentButton("Bắt đầu", ButtonKind.Primary) { Width = 84, Height = 26 };
+            _stop = new FluentButton("Dừng", ButtonKind.Secondary) { Width = 64, Height = 26 };
+            _details = new FluentButton("Chi tiết", ButtonKind.Secondary) { Width = 72, Height = 26 };
+            _start.Location = new Point(pad, 100);
+            _stop.Location = new Point(pad + 90, 100);
+            _details.Location = new Point(pad + w - 72, 100);
             UiKit.Hint(_start, "Bắt đầu theo lịch đã đặt: Chạy ngay hoặc chờ tới giờ bắt đầu.");
             UiKit.Hint(_stop, "Dừng luồng, ngắt kết nối hoàn toàn và không tự bật lại.");
             UiKit.Hint(_details, "Video, lịch phát (UTC+7), stream key, nhật ký.");
@@ -106,10 +146,16 @@ namespace LiveTool.Manager
             ResumeLayout(false);
             PerformAutoScale();
             ResumeLayout(true);
+            LayoutHeader();
 
             _trayMenu = new ContextMenuStrip { Renderer = new FlatMenuRenderer(), ShowImageMargin = false, Font = Theme.Body };
             _trayMenu.Items.Add("Mở cửa sổ", null, (s, e) => RestoreFromTray());
             _trayMenu.Items.Add("Chi tiết", null, (s, e) => { RestoreFromTray(); OpenDetails(0); });
+            if (showMain != null)
+            {
+                _trayMenu.Items.Add(new ToolStripSeparator());
+                _trayMenu.Items.Add("Mở màn chính", null, (s, e) => showMain());
+            }
             _tray = new NotifyIcon { Icon = _baseIcon ?? SystemIcons.Application, Text = Trim63(title), ContextMenuStrip = _trayMenu, Visible = false };
             _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
             Resize += (s, e) => { if (WindowState == FormWindowState.Minimized) HideToTray(); };
@@ -265,6 +311,39 @@ namespace LiveTool.Manager
             if (_requestRefresh != null) _requestRefresh();
         }
 
+        void LayoutHeader()
+        {
+            if (_name == null || _statusPill == null || ClientSize.Width <= 0) return;
+            int margin = Theme.Scale(this, 8);
+            int gap = Theme.Scale(this, 6);
+            int maxPillW = Math.Min(Theme.Scale(this, 122), Math.Max(48, ClientSize.Width / 2 + Theme.Scale(this, 12)));
+            int pillW = _statusPill.GetPreferredWidth(maxPillW);
+            int pillY = _name.Top + Math.Max(0, (_name.Height - _statusPill.Height) / 2);
+            _statusPill.SetBounds(ClientSize.Width - margin - pillW, pillY, pillW, _statusPill.Height);
+            _name.Width = Math.Max(Theme.Scale(this, 40), _statusPill.Left - _name.Left - gap);
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            LayoutHeader();
+        }
+
+        static string ShortPillLabel(Theme.StateInfo info, StreamStatus st, bool stopping)
+        {
+            if (stopping) return "Đang dừng...";
+            switch (info.State)
+            {
+                case StreamStates.Live: return "Đang phát";
+                case StreamStates.Reconnecting: return st != null && st.RetryInSec > 0 ? "Nối lại (" + st.RetryInSec + "s)" : "Đang nối lại";
+                case StreamStates.Preparing: return "Chuẩn bị";
+                case StreamStates.Waiting: return "Chờ lịch";
+                case StreamStates.Error: return "Lỗi";
+                case StreamStates.Lost: return "Mất liên lạc";
+                default: return "Đã dừng";
+            }
+        }
+
         public void ApplySnapshot(StreamEntry entry)
         {
             if (IsDisposed || entry == null) return;
@@ -287,23 +366,17 @@ namespace LiveTool.Manager
             var color = _stopping ? Theme.Yellow : info.Color;
             var stateText = _stopping ? "Đang ngắt kết nối..." : info.Label;
             var streamTitle = string.IsNullOrEmpty(Cfg.Name) ? P.Name : Cfg.Name;
+            if (Text != streamTitle) Text = streamTitle;
             UpdateTray(color, streamTitle + " · " + stateText);
 
             if (!Visible) return;
 
-            _dot.DotColor = color;
-            if (_state.Text != stateText) _state.Text = stateText;
-            var scColor = info.State == StreamStates.Error ? Theme.Danger : Theme.Text;
-            if (_state.ForeColor != scColor) _state.ForeColor = scColor;
-
-            var modeText = Cfg.Schedule.IsScheduled ? "Lên lịch" : "Chạy ngay";
-            if (_mode.Text != modeText) _mode.Text = modeText;
-            UiKit.Hint(_mode, Cfg.Schedule.Describe());
-
-            string sched = "";
-            if (st != null && alive && Cfg.RunMode != RunModes.Stopped) sched = st.ScheduleText ?? "";
-            else if (Cfg.RunMode == RunModes.Stopped && Cfg.Schedule.StopAt != null)
-                sched = "Dừng " + ScheduleConfig.FormatWhen(Cfg.Schedule.StopAt.Value, VnClock.Now);
+            if (_name.Text != streamTitle) _name.Text = streamTitle;
+            var pillText = ShortPillLabel(info, st, _stopping);
+            bool headerChanged = _statusPill.Text != pillText;
+            _statusPill.StatusColor = color;
+            if (headerChanged) _statusPill.Text = pillText;
+            LayoutHeader();
 
             bool live = info.State == StreamStates.Live && st != null && !_stopping;
             var since = st != null ? StreamStatus.ParseIso(st.LiveSinceUtc) : null;
@@ -314,33 +387,20 @@ namespace LiveTool.Manager
             if (_m["Tốc độ"].ForeColor != spColor) _m["Tốc độ"].ForeColor = spColor;
             SetText(_m["Đã phát"], live && since != null ? ProcessUtil.FormatUptime(DateTime.UtcNow - since.Value) : "–");
 
-            string l1;
+            var tipParts = new List<string> { stateText, Cfg.Schedule.Describe() };
             if (live && !string.IsNullOrEmpty(st.CurrentFile))
-                l1 = "▶ " + st.CurrentFile + (string.IsNullOrEmpty(st.NextFile) ? "" : "  →  " + st.NextFile);
+                tipParts.Add("Đang phát: " + st.CurrentFile + (string.IsNullOrEmpty(st.NextFile) ? "" : " → " + st.NextFile));
             else if (info.State == StreamStates.Lost)
-                l1 = "Engine không phản hồi; Tự phục hồi sẽ bật lại (nếu đã bật).";
-            else
-                l1 = Cfg.Videos.Count + " video · " + (Cfg.Videos.Count <= 1 ? "lặp liên tục" : Cfg.ShuffleActive ? "xáo ngẫu nhiên" : "phát hết lượt rồi lặp lại");
-            SetText(_line1, l1);
-            UiKit.Hint(_line1, l1);
-
+                tipParts.Add("Engine không phản hồi; Tự phục hồi sẽ bật lại (nếu đã bật).");
+            else if (st != null && alive && Cfg.RunMode != RunModes.Stopped && !string.IsNullOrEmpty(st.ScheduleText))
+                tipParts.Add(st.ScheduleText);
             var err = st != null && alive && Cfg.RunMode != RunModes.Stopped ? (st.LastError ?? "") : "";
             if (string.IsNullOrEmpty(err) && Cfg.ActiveVideos().Any(v => v.Critical))
                 err = "Có video RTMP không nhận: xem Chi tiết → Video.";
-            if (!string.IsNullOrEmpty(err))
-            {
-                SetText(_line2, err);
-                if (_line2.ForeColor != Theme.Danger) _line2.ForeColor = Theme.Danger;
-            }
-            else
-            {
-                if (_line2.ForeColor != Theme.SubText) _line2.ForeColor = Theme.SubText;
-                var parts = new List<string>();
-                if (sched.Length > 0) parts.Add(sched);
-                if (st != null && alive && st.RestartCount > 0) parts.Add("kết nối lại " + st.RestartCount + " lần");
-                SetText(_line2, string.Join(" · ", parts.ToArray()));
-            }
-            UiKit.Hint(_line2, _line2.Text);
+            if (!string.IsNullOrEmpty(err)) tipParts.Add(err);
+            if (st != null && alive && st.RestartCount > 0) tipParts.Add("Kết nối lại: " + st.RestartCount + " lần");
+            UiKit.Hint(_statusPill, string.Join("\n", tipParts.ToArray()));
+            UiKit.Hint(_name, streamTitle + "\n" + P.Dir);
 
             bool running = Cfg.RunMode != RunModes.Stopped;
             _runNowMode = running && !_stopping && Cfg.Schedule.IsScheduled && Cfg.Schedule.StartAt != null && VnClock.Now < Cfg.Schedule.StartAt.Value;

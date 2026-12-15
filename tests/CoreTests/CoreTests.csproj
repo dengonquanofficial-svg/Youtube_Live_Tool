@@ -24,6 +24,8 @@
     <Compile Include="..\..\src\LiveEngine\Engine.cs" Link="LiveEngine\Engine.cs" />
     <Compile Include="..\..\src\LiveWatchdog\WatchdogCore.cs" Link="LiveWatchdog\WatchdogCore.cs" />
     <Compile Include="..\..\src\Setup\InstallerEngine.cs" Link="Setup\InstallerEngine.cs" />
+    <Compile Include="..\..\src\Setup\SetupForm.cs" Link="Setup\SetupForm.cs" />
     <Compile Include="..\..\src\Uninstall\UninstallerEngine.cs" Link="Uninstall\UninstallerEngine.cs" />
+    <Compile Include="..\..\src\Uninstall\UninstallForm.cs" Link="Uninstall\UninstallForm.cs" />
   </ItemGroup>
 </Project>

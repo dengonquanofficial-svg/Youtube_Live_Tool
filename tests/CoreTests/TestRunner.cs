@@ -135,6 +135,7 @@ namespace LiveTool.Tests
                     Tuple.Create("Media.Normalizer_Mkv_Avi_NoOverwrite_And_AttachedPic", (Action)(() => MediaProbeAndNormalizerTests.Normalizer_Mkv_Avi_And_AttachedPic(ctx))),
                     Tuple.Create("Media.YouTube_Rules_Defaults_And_EdgeCases", (Action)(() => MediaProbeAndNormalizerTests.YouTube_Rules_Defaults_And_EdgeCases(ctx))),
                     Tuple.Create("Media.Normalizer_AudioAligned_Zero_NonMonotonicDts_In_Concat", (Action)(() => MediaProbeAndNormalizerTests.Normalizer_AudioAligned_Zero_NonMonotonicDts_In_Concat(ctx))),
+                    Tuple.Create("Media.Probe_Detects_AvMismatch_And_Normalizer_Seamless_Loop", (Action)(() => MediaProbeAndNormalizerTests.Probe_Detects_AvMismatch_And_Normalizer_Seamless_Loop(ctx))),
 
                     // Engine & Race & Security
                     Tuple.Create("Engine.BuildSequence_Shuffle_Cap_3000", (Action)EngineAndRaceTests.BuildSequence_Shuffle_Cap_3000),
@@ -147,6 +148,7 @@ namespace LiveTool.Tests
                     Tuple.Create("Engine.Zero_Handle_And_Ram_Leak_Across_25_Restarts", (Action)(() => EngineAndRaceTests.Zero_Handle_And_Ram_Leak_Across_25_Restarts(ctx))),
                     Tuple.Create("Engine.Flv_Rollover_Periodic_Refresh_RealEngine", (Action)(() => EngineAndRaceTests.Flv_Rollover_Periodic_Refresh_RealEngine(ctx))),
                     Tuple.Create("Engine.Backup_Server_Failover_And_ClassifyError_138", (Action)EngineAndRaceTests.Backup_Server_Failover_And_ClassifyError_138),
+                    Tuple.Create("Engine.Live_Copy_Reports_Accurate_Fps", (Action)(() => EngineAndRaceTests.Live_Copy_Reports_Accurate_Fps(ctx))),
 
                     // UI Leaks, Data Safety, Naming, DriveSelector, RotatingLog, Watchdog
                     Tuple.Create("UI.Hint_Zero_Control_And_Form_Leak", (Action)(() => UiLeakAndDataSafetyTests.Hint_Zero_Control_And_Form_Leak(ctx))),
@@ -157,6 +159,9 @@ namespace LiveTool.Tests
                     Tuple.Create("Data.GoogleDrive_SafeFileName_And_ParseId", (Action)UiLeakAndDataSafetyTests.GoogleDrive_SafeFileName_And_ParseId),
                     Tuple.Create("Data.RotatingLog_Concurrent_Tail_And_PartGap", (Action)(() => UiLeakAndDataSafetyTests.RotatingLog_Concurrent_Tail_And_PartGap(ctx))),
                     Tuple.Create("UI.Popup_ApplySnapshot_Syncs_Server_And_ExtraArgs", (Action)(() => UiLeakAndDataSafetyTests.Popup_ApplySnapshot_Syncs_Server_And_ExtraArgs(ctx))),
+                    Tuple.Create("UI.MainForm_Close_Keeps_Popups_And_ShowEvent_Restores", (Action)(() => UiLeakAndDataSafetyTests.MainForm_Close_Keeps_Popups_And_ShowEvent_Restores(ctx))),
+                    Tuple.Create("UI.DetailsLock_CompactPopup_UnifiedSettings_And_TimePicker", (Action)(() => UiLeakAndDataSafetyTests.DetailsLock_CompactPopup_UnifiedSettings_And_TimePicker(ctx))),
+                    Tuple.Create("UI.Audit_All_Forms_No_Button_Clipping", (Action)(() => UiLeakAndDataSafetyTests.Audit_All_Forms_No_Button_Clipping(ctx))),
                     Tuple.Create("Install.DriveSelector_Prefers_NonC_Ntfs", (Action)UiLeakAndDataSafetyTests.DriveSelector_Prefers_NonC_Ntfs),
                     Tuple.Create("Install.ValidateDataDir_DriveRoot_Relative_And_SubdirProbe", (Action)(() => UiLeakAndDataSafetyTests.ValidateDataDir_DriveRoot_Relative_And_SubdirProbe(ctx))),
                     Tuple.Create("Install.Uninstall_ScheduleSelfDelete_AfterLockedDelay", (Action)(() => UiLeakAndDataSafetyTests.Uninstall_ScheduleSelfDelete_AfterLockedDelay(ctx))),

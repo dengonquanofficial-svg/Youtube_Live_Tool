@@ -1,10 +1,10 @@
-# Youtube Live Tool 2.0.1
+# Youtube Live Tool 2.0.2
 
 Công cụ phát livestream YouTube 24/7 cho Windows (Windows 7 SP1 trở lên / Server 2012 R2+): kiến trúc **Hybrid** siêu nhẹ để treo ổn định **tới 30 luồng đồng thời** hàng tháng, hàng năm mà không rò rỉ tài nguyên.
 
-**Phiên bản:** 2.0.1 · **Hệ điều hành:** Windows 7 SP1 trở lên (.NET Framework 4.8)
+**Phiên bản:** 2.0.2 · **Hệ điều hành:** Windows 7 SP1 trở lên (.NET Framework 4.8)
 
-## Kiến trúc & Điểm mới v2.0.1
+## Kiến trúc & Điểm mới v2.0.2
 - **Tầng phát cô lập 100% & chạy dài hạn không rò rỉ (`Zero Leak`, `Zero SPOF`):**
   - Mỗi luồng chạy 1 tiến trình `LiveEngine.exe` (`x86` siêu nhẹ, ~11–12 MB Private RAM) + 1 `ffmpeg.exe` + 1 `KillOnCloseJob`.
   - Đóng/thu hồi tường minh `StandardInput`/`StandardOutput`/`StandardError` và luồng đọc ống dẫn sau mỗi lần restart FFmpeg (0 rò rỉ handle/RAM qua hàng nghìn lần kết nối lại).
@@ -15,9 +15,9 @@ Công cụ phát livestream YouTube 24/7 cho Windows (Windows 7 SP1 trở lên /
   - Mặc định kiểm tra chuẩn YouTube Live (`MaxKeyframeSec = 4`, cảnh báo thiếu audio, VFR, 10-bit, âm thanh > 2 kênh / sai sample rate, phát hiện cờ xoay `rotate=90/270` của video điện thoại).
   - Công cụ **Chuẩn hoá** căn chỉnh đồng bộ hình–tiếng bằng `aresample=44100:async=1:first_pts=0,apad -shortest`, ép CFR + `nal-hrd=cbr` + `-bf 2` + `bt709` (HD+) và tự xoay/đảo chiều khung hình theo cờ xoay gốc để playlist chạy `-c copy` mượt, 0 cảnh báo `Non-monotonic DTS`.
   - Bảo vệ độ dài đường dẫn an toàn `<= 235` ký tự ngay khi nhập video (`VideoImporter`) để tương thích `MAX_PATH` trên Windows 7 SP1.
-- **Tầng giao diện hợp nhất (1 tiến trình UI):** `YoutubeLiveTool.exe` quản lý Màn chính và tối đa 30 cửa sổ pop-up nhỏ (`300×178`) trong cùng 1 tiến trình (~47 MB tổng khi mở đủ 30 pop-up), có nút **Mở tất cả pop-up** và **Xếp lưới pop-up**, tự khóa nút Bắt đầu khi đang chuẩn hóa video.
+- **Tầng giao diện hợp nhất (1 tiến trình UI):** `YoutubeLiveTool.exe` quản lý Màn chính và tối đa 30 cửa sổ pop-up siêu gọn (`248×134`, tên luồng + trạng thái màu ở hàng đầu, lưới thông số 2×2 và 3 nút thao tác) trong cùng 1 tiến trình (~47 MB tổng khi mở đủ 30 pop-up), có nút **Mở tất cả pop-up** và **Xếp lưới pop-up**, tự khóa toàn bộ thao tác chỉnh sửa trong cửa sổ Chi tiết (Video / Lịch phát / Stream key) khi luồng đang hoạt động. Bấm **X** ở màn chính khi còn pop-up mở sẽ ẩn màn chính để giữ nguyên toàn bộ pop-up & biểu tượng khay (mở lại qua shortcut hoặc chuột phải biểu tượng khay → **Mở màn chính**).
 - **Nhỏ gọn tối đa (bỏ hoàn toàn `ffprobe.exe`):** Dùng 1 bản `ffmpeg.exe` 6.1.1-essentials thuần `msvcrt.dll` trong `%LocalAppData%\YoutubeLiveTool\app\`.
-- **Đồng hồ chuẩn Việt Nam (UTC+7):** Lịch phát và nhật ký cố định theo giờ Việt Nam (`+07:00`, miễn nhiễm với ISO không offset trên VPS khác múi giờ); toàn bộ bộ đếm nội bộ dùng `Stopwatch` (`VnClock.MonoMs`).
+- **Đồng hồ chuẩn Việt Nam (UTC+7):** Lịch phát hỗ trợ chọn đầy đủ Ngày + Giờ (`00–23`) + Phút (`00–59`) theo giờ Việt Nam (`+07:00`, miễn nhiễm với ISO không offset trên VPS khác múi giờ); toàn bộ bộ đếm nội bộ dùng `Stopwatch` (`VnClock.MonoMs`).
 - **Cài đặt 1-click, Gỡ sạch & Windows Service Session 0:**
   - `YoutubeLiveTool-Setup.exe` cài vào `%LocalAppData%\YoutubeLiveTool\app\`, ưu tiên chọn ổ ngoài NTFS cho dữ liệu, nâng cấp không ngắt luồng (`ReplaceZeroDowntime`), xóa Setup sau khi cài không ảnh hưởng.
   - Chế độ **Windows Service** (`LiveWatchdog.exe --service`) mở thẳng luồng mới vào **Session 0** qua `WakeEvent` (không rớt khi RDP Log off), tự chuyển DPAPI sang `v3m:` và khóa đệ quy ACL NTFS trên cả thư mục lẫn các file nhạy cảm con (`config.json`, `settings.json`).

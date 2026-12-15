@@ -16,12 +16,42 @@ namespace LiveTool.Core
         public const string ToolName = "LiveTool.Main.";
         public static string MainQuitEventName(string appDir) { return "Local\\LiveTool.MainQuit." + StreamPaths.HashOf(appDir); }
 
+        static string NormalizePathKey(string path)
+        {
+            var t = (path ?? "").Trim().TrimEnd('\\', '/');
+            if (t.Length == 2 && char.IsLetter(t[0]) && t[1] == ':') t += "\\";
+            if (string.IsNullOrEmpty(t)) return "";
+            var full = Path.GetFullPath(t);
+            return (full.Length == 3 && full[1] == ':' && full[2] == '\\') ? full : full.TrimEnd('\\', '/');
+        }
+
+        public static string MainShowEventName(string dataDir)
+        {
+            return "Local\\LiveTool.MainShow." + StreamPaths.HashOf(NormalizePathKey(dataDir));
+        }
+
+        public static bool SignalMainShow(string dataDir)
+        {
+            try
+            {
+                EventWaitHandle ev;
+                if (EventWaitHandle.TryOpenExisting(MainShowEventName(dataDir), out ev))
+                {
+                    using (ev)
+                    {
+                        try { Native.AllowSetForegroundWindow(Native.ASFW_ANY); } catch { }
+                        ev.Set();
+                    }
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static string WatchdogWakeKey(string dataDir)
         {
-            var t = (dataDir ?? "").Trim().TrimEnd('\\', '/');
-            if (t.Length == 2 && char.IsLetter(t[0]) && t[1] == ':') t += "\\";
-            var clean = string.IsNullOrEmpty(t) ? "" : Path.GetFullPath(t).TrimEnd('\\', '/');
-            return "LiveTool.Watchdog.Wake." + StreamPaths.HashOf(clean);
+            return "LiveTool.Watchdog.Wake." + StreamPaths.HashOf(NormalizePathKey(dataDir));
         }
 
         public static string WatchdogWakeEventName(string dataDir)

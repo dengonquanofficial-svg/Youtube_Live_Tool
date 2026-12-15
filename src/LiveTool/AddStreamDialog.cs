@@ -59,13 +59,20 @@ namespace LiveTool.Manager
             info.Add(new SettingRow("Tên luồng", "Dùng làm tên thư mục trong streams\\, ví dụ: Kenh-Nhac-1. Không dùng \\ / : * ? \" < > |", _name, 340));
             _key = UiKit.TextBox("", 270);
             _key.Password = true;
-            var show = new FluentButton("Hiện", ButtonKind.Secondary) { Width = 62 };
+            var show = new FluentButton("Hiện", ButtonKind.Secondary);
+            show.Width = Math.Max(62, show.Width);
             show.Click += (s, e) => { _key.Password = !_key.Password; show.Text = _key.Password ? "Hiện" : "Ẩn"; };
             var keyBox = new Panel { Width = 340, Height = _key.Height, BackColor = Theme.Card };
-            _key.Location = new Point(0, 0);
-            show.SetBounds(278, 0, 62, _key.Height);
             keyBox.Controls.Add(_key);
             keyBox.Controls.Add(show);
+            keyBox.Layout += (s, e) =>
+            {
+                int gap = Theme.Scale(keyBox, 8);
+                int btnW = show.Width;
+                int boxW = Math.Max(Theme.Scale(keyBox, 100), keyBox.ClientSize.Width - btnW - gap);
+                _key.SetBounds(0, 0, boxW, keyBox.ClientSize.Height);
+                show.SetBounds(keyBox.ClientSize.Width - btnW, 0, btnW, keyBox.ClientSize.Height);
+            };
             info.Add(new SettingRow("Stream key", "Lấy trong YouTube Studio → Phát trực tiếp. Key được mã hoá khi lưu.", keyBox, 340));
 
             page.Add(UiKit.Heading("Lịch phát (Giờ Việt Nam UTC+7)", null));

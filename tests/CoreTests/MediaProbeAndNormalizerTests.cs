@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using LiveTool.Core;
 
@@ -237,6 +240,63 @@ namespace LiveTool.Tests
                     30000, out code);
                 Assert.Equal(0, code, "Concat loop exited non-zero: " + stderr);
                 Assert.False(stderr.IndexOf("non-monoton", StringComparison.OrdinalIgnoreCase) >= 0, "Normalized concat must emit zero Non-monotonic DTS warnings, got: " + stderr);
+            }
+            finally { VideoRules.Current = prev; }
+        }
+
+        public static void Probe_Detects_AvMismatch_And_Normalizer_Seamless_Loop(TestContext ctx)
+        {
+            var dir = Path.Combine(ctx.Root, "av_seam");
+            Directory.CreateDirectory(dir);
+            var ff = ctx.FfmpegExe;
+
+            var mismatchMp4 = Path.Combine(dir, "mismatch.mp4");
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=640x360:r=30:d=4.0 -f lavfi -i sine=f=440:r=44100:d=4.8 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 60 -bf 2 -c:a aac -ar 44100 -ac 2 " + ProcessUtil.Quote(mismatchMp4));
+
+            var prev = VideoRules.Current;
+            try
+            {
+                VideoRules.Current = new VideoRules { MaxKeyframeSec = 4 };
+                var rBad = MediaProbe.Probe(ff, mismatchMp4, null);
+                Assert.True(rBad.Readable, rBad.Error);
+                Assert.True(rBad.AvDurationDiffSec >= 0.5, "Expected A/V duration diff >= 0.5s, got " + rBad.AvDurationDiffSec);
+                Assert.False(rBad.Ok, "Clip with 0.8s A/V mismatch must not pass Ok");
+                Assert.True(rBad.Issues.Any(s => s.IndexOf("lệch độ dài", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Expected A/V mismatch warning, got: " + string.Join("; ", rBad.Issues.ToArray()));
+
+                string err;
+                var normMp4 = Normalizer.Run(ff, mismatchMp4, 640, 360, 30, null, CancellationToken.None, out err);
+                Assert.NotNull(normMp4, "Normalizer failed: " + err);
+
+                var rGood = MediaProbe.Probe(ff, normMp4, null);
+                Assert.True(rGood.Ok, "Normalized clip must be Ok: " + string.Join("; ", rGood.Issues.ToArray()));
+                Assert.True(rGood.AvDurationDiffSec < 0.25, "Normalized clip must align A/V < 0.25s, got " + rGood.AvDurationDiffSec);
+
+                var loopFlv = Path.Combine(dir, "loop.flv");
+                int code;
+                var muxErr = MediaProbe.RunCaptureStderr(ff,
+                    "-hide_banner -loglevel warning -y -fflags +genpts -stream_loop 2 -i " + ProcessUtil.Quote(normMp4) +
+                    " -map 0:V:0 -map 0:a:0? -c copy -max_interleave_delta 0 -avoid_negative_ts make_zero -map_metadata -1 -f flv -flvflags no_duration_filesize -t 9 " +
+                    ProcessUtil.Quote(loopFlv),
+                    30000, out code);
+                Assert.Equal(0, code, "FLV loop failed: " + muxErr);
+                Assert.False(muxErr.IndexOf("non-monoton", StringComparison.OrdinalIgnoreCase) >= 0, "FLV loop emitted Non-monotonic DTS: " + muxErr);
+
+                var showInfo = MediaProbe.RunCaptureStderr(ff,
+                    "-hide_banner -i " + ProcessUtil.Quote(loopFlv) + " -vf \"select='between(t,2.5,6.0)',showinfo\" -f null -",
+                    20000, out code);
+                var rxPts = new Regex(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.Compiled);
+                var pts = new List<double>();
+                foreach (Match m in rxPts.Matches(showInfo))
+                {
+                    double t;
+                    if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out t))
+                        pts.Add(t);
+                }
+                Assert.True(pts.Count >= 90, "Expected >= 90 frames in [2.5s..6.0s], got " + pts.Count);
+                double maxGap = 0;
+                for (int i = 1; i < pts.Count; i++) maxGap = Math.Max(maxGap, pts[i] - pts[i - 1]);
+                Assert.True(maxGap <= 0.10, "Normalized loop across 4.0s seam must have max frame gap <= 0.10s, got " + maxGap);
             }
             finally { VideoRules.Current = prev; }
         }

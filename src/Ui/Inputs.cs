@@ -124,62 +124,387 @@ namespace LiveTool.Ui
         }
     }
 
-    /// <summary>Ô nhập ngày giờ Việt Nam (UTC+7) dạng dd/MM/yyyy HH:mm, có nút lịch để chọn ngày.</summary>
-    public class DateTimeBox : InputBox
+    /// <summary>Ô chọn 2 chữ số (Giờ 00–23 hoặc Phút 00–59): hỗ trợ nhập số, phím lên/xuống, cuộn chuột và danh sách chọn.</summary>
+    public class TimePartBox : InputBox
+    {
+        readonly int _max;
+        ToolStripDropDown _listDrop;
+
+        public TimePartBox(int max, int value, int width) : base("", width)
+        {
+            _max = max;
+            RightPad = 16;
+            TextAlign = HorizontalAlignment.Center;
+            Box.MaxLength = 2;
+            Value = value;
+            Box.KeyPress += (s, e) => { if (!char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)) e.Handled = true; };
+            Box.KeyDown += OnBoxKeyDown;
+            Box.MouseWheel += (s, e) => { if (Enabled && !ReadOnly) Step(e.Delta > 0 ? 1 : -1); };
+            Box.Leave += (s, e) => { int v; Box.Text = (TryGetValue(out v) ? v : Value).ToString("00", CultureInfo.InvariantCulture); Invalid = false; };
+        }
+
+        public bool TryGetValue(out int value)
+        {
+            int v;
+            if (int.TryParse(Box.Text.Trim(), out v) && v >= 0 && v <= _max)
+            {
+                value = v;
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+
+        public int Value
+        {
+            get
+            {
+                int v;
+                if (!int.TryParse(Box.Text.Trim(), out v)) v = 0;
+                return Math.Max(0, Math.Min(_max, v));
+            }
+            set
+            {
+                int clamped = Math.Max(0, Math.Min(_max, value));
+                var text = clamped.ToString("00", CultureInfo.InvariantCulture);
+                if (Box.Text != text) Box.Text = text;
+                Invalid = false;
+            }
+        }
+
+        void Step(int delta)
+        {
+            int mod = _max + 1;
+            int cur = Value;
+            Value = ((cur + delta) % mod + mod) % mod;
+        }
+
+        void OnBoxKeyDown(object sender, KeyEventArgs e)
+        {
+            if (!Enabled || ReadOnly) return;
+            if (e.KeyCode == Keys.Up) { Step(1); e.Handled = true; e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Down) { Step(-1); e.Handled = true; e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.F4) { ShowPicker(); e.Handled = true; }
+        }
+
+        protected override void PaintExtra(Graphics g)
+        {
+            int cx = Width - 10, cy = Height / 2;
+            using (var p = new Pen(Enabled ? Theme.SubText : Theme.Disabled, 1.3f))
+                g.DrawLines(p, new[] { new PointF(cx - 3, cy - 1.5f), new PointF(cx, cy + 2f), new PointF(cx + 3, cy - 1.5f) });
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.X >= Width - RightPad - 2 && Enabled && !ReadOnly) ShowPicker();
+        }
+
+        void ShowPicker()
+        {
+            if (_listDrop != null && _listDrop.Visible) { _listDrop.Close(); return; }
+            var lb = new ListBox
+            {
+                BorderStyle = BorderStyle.None,
+                Font = Theme.Body,
+                IntegralHeight = false,
+                Width = Math.Max(Width + 6, 56),
+                Height = 180
+            };
+            for (int i = 0; i <= _max; i++)
+                lb.Items.Add(i.ToString("00", CultureInfo.InvariantCulture));
+            int cur = Value;
+            lb.SelectedIndex = cur;
+            lb.TopIndex = Math.Max(0, Math.Min(_max, cur - 2));
+            lb.MouseClick += (s, e) =>
+            {
+                int idx = lb.IndexFromPoint(e.Location);
+                if (idx >= 0 && idx <= _max)
+                {
+                    Value = idx;
+                    if (_listDrop != null) _listDrop.Close();
+                    Box.Focus();
+                }
+            };
+            lb.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter && lb.SelectedIndex >= 0)
+                {
+                    Value = lb.SelectedIndex;
+                    if (_listDrop != null) _listDrop.Close();
+                    Box.Focus();
+                }
+                else if (e.KeyCode == Keys.Escape && _listDrop != null)
+                {
+                    _listDrop.Close();
+                    Box.Focus();
+                }
+            };
+            if (_listDrop != null) { _listDrop.Dispose(); _listDrop = null; }
+            var host = new ToolStripControlHost(lb) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = lb.Size };
+            _listDrop = new ToolStripDropDown { Padding = new Padding(1), Renderer = new FlatMenuRenderer() };
+            _listDrop.Items.Add(host);
+            _listDrop.Show(this, new Point(0, Height + 2));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _listDrop != null)
+            {
+                _listDrop.Dispose();
+                _listDrop = null;
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>Ô nhập ngày giờ Việt Nam (UTC+7): ô ngày dd/MM/yyyy + ô chọn Giờ (00–23) + Phút (00–59) + lịch kèm bộ chọn giờ.</summary>
+    public class DateTimeBox : Panel
     {
         public const string Format = "dd/MM/yyyy HH:mm";
-        ToolStripDropDown _drop;
+        const string DateOnlyFormat = "dd/MM/yyyy";
 
-        public DateTimeBox(DateTime value, int width) : base("", width)
+        sealed class DateInputBox : InputBox
         {
-            RightPad = 22;
+            public event EventHandler CalendarClicked;
+
+            public DateInputBox(int width) : base("", width)
+            {
+                RightPad = 22;
+                Placeholder = "dd/mm/yyyy";
+            }
+
+            protected override void PaintExtra(Graphics g)
+            {
+                int x = Width - 20, y = (Height - 12) / 2;
+                using (var p = new Pen(Enabled ? Theme.SubText : Theme.Disabled))
+                {
+                    g.SmoothingMode = SmoothingMode.None;
+                    g.DrawRectangle(p, x, y + 1, 12, 11);
+                    g.DrawLine(p, x, y + 4, x + 12, y + 4);
+                    g.DrawLine(p, x + 3, y - 1, x + 3, y + 2);
+                    g.DrawLine(p, x + 9, y - 1, x + 9, y + 2);
+                }
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.X >= Width - RightPad - 4 && Enabled)
+                {
+                    var h = CalendarClicked;
+                    if (h != null) h(this, EventArgs.Empty);
+                }
+            }
+        }
+
+        readonly DateInputBox _dateBox;
+        readonly TimePartBox _hourBox;
+        readonly Label _colon;
+        readonly TimePartBox _minBox;
+        ToolStripDropDown _drop;
+        bool _syncing;
+
+        public DateTimeBox(DateTime value, int width = 248)
+        {
+            BackColor = Color.Transparent;
+
+            _dateBox = new DateInputBox(126);
+            _hourBox = new TimePartBox(23, value.Hour, 54);
+            _colon = new Label
+            {
+                Text = ":",
+                Font = Theme.BodyBold,
+                ForeColor = Theme.Text,
+                TextAlign = ContentAlignment.MiddleCenter,
+                BackColor = Color.Transparent,
+                AutoSize = false
+            };
+            _minBox = new TimePartBox(59, value.Minute, 54);
+
+            UiKit.Hint(_dateBox.Box, "Ngày Việt Nam (UTC+7) dạng ngày/tháng/năm. Bấm biểu tượng lịch để chọn ngày và giờ.");
+            UiKit.Hint(_hourBox.Box, "Giờ Việt Nam (00–23): nhập số, cuộn chuột hoặc bấm mũi tên để chọn.");
+            UiKit.Hint(_minBox.Box, "Phút (00–59): nhập số, cuộn chuột hoặc bấm mũi tên để chọn.");
+
+            Controls.AddRange(new Control[] { _dateBox, _hourBox, _colon, _minBox });
+            Size = new Size(width, 28);
+
+            _dateBox.CalendarClicked += (s, e) => ShowCalendar();
+            _dateBox.TextChanged += (s, e) => HandlePartChanged();
+            _hourBox.TextChanged += (s, e) => HandlePartChanged();
+            _minBox.TextChanged += (s, e) => HandlePartChanged();
+
             Value = value;
-            Placeholder = "dd/mm/yyyy hh:mm";
-            Box.TextChanged += (s, e) => Invalid = Value == null;
-            UiKit.Hint(Box, "Ngày giờ Việt Nam (UTC+7) dạng ngày/tháng/năm giờ:phút, ví dụ 25/12/2026 08:00.");
+        }
+
+        DateTime? ParsedDate
+        {
+            get
+            {
+                DateTime d;
+                return DateTime.TryParseExact(_dateBox.Text.Trim(), DateOnlyFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out d)
+                    ? d.Date
+                    : (DateTime?)null;
+            }
+        }
+
+        public int Hour
+        {
+            get { return _hourBox.Value; }
+            set { _hourBox.Value = value; }
+        }
+
+        public int Minute
+        {
+            get { return _minBox.Value; }
+            set { _minBox.Value = value; }
         }
 
         public DateTime? Value
         {
             get
             {
-                DateTime d;
-                return DateTime.TryParseExact(Box.Text.Trim(), Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out d) ? d : (DateTime?)null;
+                var d = ParsedDate;
+                int h, m;
+                if (d == null || !_hourBox.TryGetValue(out h) || !_minBox.TryGetValue(out m)) return null;
+                return d.Value + new TimeSpan(h, m, 0);
             }
-            set { Box.Text = value == null ? "" : value.Value.ToString(Format, CultureInfo.InvariantCulture); }
-        }
-
-        protected override void PaintExtra(Graphics g)
-        {
-            int x = Width - 22, y = (Height - 12) / 2;
-            using (var p = new Pen(Enabled ? Theme.SubText : Theme.Disabled))
+            set
             {
-                g.SmoothingMode = SmoothingMode.None;
-                g.DrawRectangle(p, x, y + 1, 12, 11);
-                g.DrawLine(p, x, y + 4, x + 12, y + 4);
-                g.DrawLine(p, x + 3, y - 1, x + 3, y + 2);
-                g.DrawLine(p, x + 9, y - 1, x + 9, y + 2);
+                _syncing = true;
+                try
+                {
+                    if (value == null)
+                    {
+                        _dateBox.Text = "";
+                    }
+                    else
+                    {
+                        _dateBox.Text = value.Value.ToString(DateOnlyFormat, CultureInfo.InvariantCulture);
+                        _hourBox.Value = value.Value.Hour;
+                        _minBox.Value = value.Value.Minute;
+                    }
+                }
+                finally
+                {
+                    _syncing = false;
+                }
+                ValidateParts();
+                OnTextChanged(EventArgs.Empty);
             }
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        public override string Text
         {
-            base.OnMouseDown(e);
-            if (e.X >= Width - RightPad - 4 && Enabled) ShowCalendar();
+            get
+            {
+                var v = Value;
+                if (v != null) return v.Value.ToString(Format, CultureInfo.InvariantCulture);
+                return _dateBox.Text.Trim() + " " + _hourBox.Text.Trim() + ":" + _minBox.Text.Trim();
+            }
+            set
+            {
+                DateTime dt;
+                if (DateTime.TryParseExact((value ?? "").Trim(), Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+                {
+                    Value = dt;
+                    return;
+                }
+                _syncing = true;
+                try { _dateBox.Text = value ?? ""; }
+                finally { _syncing = false; }
+                ValidateParts();
+                OnTextChanged(EventArgs.Empty);
+            }
+        }
+
+        void ValidateParts()
+        {
+            _dateBox.Invalid = ParsedDate == null;
+            int tmp;
+            _hourBox.Invalid = !_hourBox.TryGetValue(out tmp);
+            _minBox.Invalid = !_minBox.TryGetValue(out tmp);
+        }
+
+        void HandlePartChanged()
+        {
+            if (_syncing) return;
+            ValidateParts();
+            OnTextChanged(EventArgs.Empty);
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            if (_dateBox == null || _hourBox == null || _colon == null || _minBox == null) return;
+            int gap = Theme.Scale(this, 4);
+            int partW = Theme.Scale(this, 54);
+            int colonW = Theme.Scale(this, 10);
+            int timeTotal = partW * 2 + colonW + gap;
+            int dateW = Math.Max(Theme.Scale(this, 88), Width - timeTotal);
+            int h = Height;
+            _dateBox.SetBounds(0, 0, dateW, h);
+            int hx = dateW + gap;
+            _hourBox.SetBounds(hx, 0, partW, h);
+            _colon.SetBounds(hx + partW, 0, colonW, h);
+            _minBox.SetBounds(hx + partW + colonW, 0, Math.Max(36, Width - (hx + partW + colonW)), h);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            if (_dateBox == null || _hourBox == null || _colon == null || _minBox == null) return;
+            _dateBox.Enabled = Enabled;
+            _hourBox.Enabled = Enabled;
+            _minBox.Enabled = Enabled;
+            _colon.ForeColor = Enabled ? Theme.Text : Theme.Disabled;
         }
 
         void ShowCalendar()
         {
             var cur = Value ?? VnClock.NowDateTime;
-            var cal = new MonthCalendar { MaxSelectionCount = 1, SelectionStart = cur.Date, TodayDate = VnClock.NowDateTime.Date, ShowTodayCircle = true, Font = Theme.Body };
-            cal.DateSelected += (s, e) =>
+            var container = new Panel { BackColor = Color.White };
+            var cal = new MonthCalendar
             {
-                var t = (Value ?? VnClock.NowDateTime).TimeOfDay;
-                Value = e.Start.Date + new TimeSpan(t.Hours, t.Minutes, 0);
-                if (_drop != null) _drop.Close();
-                Box.Focus();
+                MaxSelectionCount = 1,
+                SelectionStart = cur.Date,
+                TodayDate = VnClock.NowDateTime.Date,
+                ShowTodayCircle = true,
+                Font = Theme.Body,
+                Location = new Point(6, 6)
             };
-            var host = new ToolStripControlHost(cal) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = cal.Size };
+            container.Controls.Add(cal);
+
+            int barY = cal.Bottom + 6;
+            int barW = Math.Max(cal.Width, 210);
+            var bar = new Panel { Location = new Point(6, barY), Size = new Size(barW, 28), BackColor = Color.White };
+            var lbl = new Label { Text = "Giờ (VN):", Font = Theme.Body, ForeColor = Theme.Text, Location = new Point(0, 0), Size = new Size(54, 28), TextAlign = ContentAlignment.MiddleLeft };
+            var hNum = new NumericUpDown { Minimum = 0, Maximum = 23, Value = cur.Hour, Location = new Point(56, 3), Size = new Size(44, 22), Font = Theme.Body, TextAlign = HorizontalAlignment.Center };
+            var col = new Label { Text = ":", Font = Theme.BodyBold, ForeColor = Theme.Text, Location = new Point(100, 0), Size = new Size(10, 28), TextAlign = ContentAlignment.MiddleCenter };
+            var mNum = new NumericUpDown { Minimum = 0, Maximum = 59, Value = cur.Minute, Location = new Point(110, 3), Size = new Size(44, 22), Font = Theme.Body, TextAlign = HorizontalAlignment.Center };
+            var done = new FluentButton("Xong", ButtonKind.Primary) { Size = new Size(54, 26), Location = new Point(barW - 54, 1) };
+            bar.Controls.AddRange(new Control[] { lbl, hNum, col, mNum, done });
+            container.Controls.Add(bar);
+            container.Size = new Size(barW + 12, bar.Bottom + 6);
+
+            bool popupSync = false;
+            Action applyCalendarTime = () =>
+            {
+                if (popupSync) return;
+                Value = cal.SelectionStart.Date + new TimeSpan((int)hNum.Value, (int)mNum.Value, 0);
+            };
+            cal.DateChanged += (s, e) => applyCalendarTime();
+            cal.DateSelected += (s, e) => applyCalendarTime();
+            hNum.ValueChanged += (s, e) => applyCalendarTime();
+            mNum.ValueChanged += (s, e) => applyCalendarTime();
+            done.Click += (s, e) =>
+            {
+                applyCalendarTime();
+                if (_drop != null) _drop.Close();
+                _dateBox.Focus();
+            };
+
+            var host = new ToolStripControlHost(container) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = container.Size };
             if (_drop != null) { _drop.Dispose(); _drop = null; }
             _drop = new ToolStripDropDown { Padding = new Padding(1), Renderer = new FlatMenuRenderer() };
             _drop.Items.Add(host);

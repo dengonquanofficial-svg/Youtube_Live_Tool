@@ -12,16 +12,18 @@ namespace LiveTool.Manager
     public sealed class DetailsForm : Form
     {
         readonly StreamPopupForm _f;
-        readonly Panel _content;
+        readonly Panel _pagesHost;
+        readonly Panel _lockBanner;
         readonly List<NavItem> _nav = new List<NavItem>();
         readonly List<Control> _pages = new List<Control>();
         readonly Timer _logTimer;
         readonly SchedulePage _schedulePage;
         readonly KeyPage _keyPage;
         VideoListEditor _videoEditor;
-        CardPanel _applyBanner;
         TextBox _logBox;
         int _logPage;
+
+        public bool IsLocked { get; private set; }
 
         public DetailsForm(StreamPopupForm f)
         {
@@ -33,11 +35,40 @@ namespace LiveTool.Manager
             MinimumSize = new Size(720, 420);
             ShowIcon = false;
 
-            var nav = new StackPanel { Dock = DockStyle.Left, Width = 160, Padding = new Padding(8, 12, 8, 8), Spacing = 2, BackColor = Theme.Window, AutoHeight = false };
-            nav.Paint += (s, e) => { using (var p = new Pen(Theme.CardBorder)) e.Graphics.DrawLine(p, nav.Width - 1, 0, nav.Width - 1, nav.Height); };
-            _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
-            Controls.Add(_content);
-            Controls.Add(nav);
+            var navHost = new Panel { Dock = DockStyle.Left, Width = 176, BackColor = Theme.Window };
+            navHost.Paint += (s, e) => { using (var p = new Pen(Theme.CardBorder)) e.Graphics.DrawLine(p, navHost.Width - 1, 0, navHost.Width - 1, navHost.Height); };
+
+            var nav = new StackPanel { Dock = DockStyle.Fill, Padding = new Padding(8, 12, 8, 8), Spacing = 2, BackColor = Theme.Window, AutoHeight = false };
+            var navBottom = new Panel { Dock = DockStyle.Bottom, Height = 46, Padding = new Padding(10, 9, 10, 9), BackColor = Theme.Window };
+            navBottom.Paint += (s, e) => { using (var p = new Pen(Theme.CardBorder)) e.Graphics.DrawLine(p, 0, 0, navBottom.Width - 1, 0); };
+            var folderBtn = new FluentButton("Mở thư mục luồng", ButtonKind.Secondary) { Dock = DockStyle.Fill };
+            folderBtn.Click += (s, e) => StreamPopupForm.OpenFolder(f.P.Dir);
+            UiKit.Hint(folderBtn, f.P.Dir);
+            navBottom.Controls.Add(folderBtn);
+            navHost.Controls.Add(nav);
+            navHost.Controls.Add(navBottom);
+
+            var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
+            _pagesHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
+            _lockBanner = new Panel { Dock = DockStyle.Top, Height = 36, BackColor = Theme.WarnBack, Padding = new Padding(18, 0, 18, 0), Visible = false };
+            _lockBanner.Paint += (s, e) => { using (var p = new Pen(Theme.WarnBorder)) e.Graphics.DrawLine(p, 0, _lockBanner.Height - 1, _lockBanner.Width, _lockBanner.Height - 1); };
+            var lockLbl = new Label
+            {
+                Text = "Luồng đang hoạt động — đã khoá chỉnh sửa Video, Lịch phát và Stream key. Bấm Dừng ở pop-up để chỉnh sửa.",
+                Font = Theme.SmallBold,
+                ForeColor = Theme.Text,
+                BackColor = Theme.WarnBack,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                UseMnemonic = false
+            };
+            _lockBanner.Controls.Add(lockLbl);
+            content.Controls.Add(_pagesHost);
+            content.Controls.Add(_lockBanner);
+
+            Controls.Add(content);
+            Controls.Add(navHost);
 
             AddPage(nav, "Video", BuildVideos());
             _schedulePage = new SchedulePage(f);
@@ -47,16 +78,11 @@ namespace LiveTool.Manager
             _logPage = _pages.Count;
             AddPage(nav, "Nhật ký", BuildLogs());
 
-            var folder = new NavItem("Thư mục luồng ↗");
-            folder.Click += (s, e) => StreamPopupForm.OpenFolder(f.P.Dir);
-            UiKit.Hint(folder, f.P.Dir);
-            nav.Add(new Panel { Height = 8, BackColor = Theme.Window });
-            nav.Add(folder);
-
             _logTimer = new Timer { Interval = 3000 };
             _logTimer.Tick += (s, e) => { if (_pages[_logPage].Visible) RefreshLogs(false); };
             _logTimer.Start();
             RetryPendingDeletes();
+            RefreshStatus(ProcessUtil.IsEngineRunning(f.P));
         }
 
         void AddPage(StackPanel nav, string title, Control page)
@@ -68,7 +94,7 @@ namespace LiveTool.Manager
             _nav.Add(item);
             page.Dock = DockStyle.Fill;
             page.Visible = false;
-            _content.Controls.Add(page);
+            _pagesHost.Controls.Add(page);
             _pages.Add(page);
         }
 
@@ -85,9 +111,20 @@ namespace LiveTool.Manager
 
         public void RefreshStatus(bool alive)
         {
-            if (_applyBanner != null) _applyBanner.Visible = alive && _f.Cfg.RunMode != RunModes.Stopped;
-            if (_schedulePage != null && _schedulePage.Visible) _schedulePage.UpdateCurrent();
-            if (_keyPage != null && _keyPage.Visible) _keyPage.RefreshServer();
+            bool locked = alive || _f.Cfg.RunMode != RunModes.Stopped;
+            IsLocked = locked;
+            if (_lockBanner != null && _lockBanner.Visible != locked) _lockBanner.Visible = locked;
+            if (_videoEditor != null) _videoEditor.SetLocked(locked);
+            if (_schedulePage != null)
+            {
+                _schedulePage.SetLocked(locked);
+                if (_schedulePage.Visible) _schedulePage.UpdateCurrent();
+            }
+            if (_keyPage != null)
+            {
+                _keyPage.SetLocked(locked);
+                if (_keyPage.Visible) _keyPage.RefreshServer();
+            }
         }
 
         Control BuildVideos()
@@ -95,24 +132,6 @@ namespace LiveTool.Manager
             var host = new Panel { BackColor = Theme.Window };
             Panel scroller;
             var page = UiKit.ScrollPage(host, out scroller);
-            _applyBanner = page.Add(new CardPanel { FillColor = Theme.Subtle });
-            var row = new Panel { Height = 28, BackColor = Theme.Subtle };
-            var text = new Label { Text = "Luồng đang chạy: thay đổi có hiệu lực ở lần chạy lại ffmpeg.", AutoSize = true, Location = new Point(0, 6), UseMnemonic = false };
-            var apply = new FluentButton("Áp dụng ngay", ButtonKind.Primary);
-            UiKit.Hint(apply, "Khởi động lại ffmpeg với danh sách mới. Luồng gián đoạn khoảng 5 giây.");
-            apply.Click += (s, e) =>
-            {
-                var problem = _f.ReadinessProblem();
-                if (problem != null) { FluentDialog.Error(this, "Chưa thể áp dụng", problem); return; }
-                if (!_f.ConfirmBadVideos()) return;
-                _f.RequestRestart();
-                FluentDialog.Info(this, "Đã gửi yêu cầu", "ffmpeg sẽ khởi động lại trong vài giây.");
-            };
-            row.Controls.Add(text);
-            row.Controls.Add(apply);
-            row.Layout += (s, e) => apply.Location = new Point(row.Width - apply.Width, 0);
-            _applyBanner.Add(row);
-            _applyBanner.Visible = false;
 
             _videoEditor = page.Add(new VideoListEditor(_f.P, _f.Cfg));
             _videoEditor.BusyChanged += busy => _f.SetNormalizing(busy);
@@ -160,8 +179,8 @@ namespace LiveTool.Manager
                 Font = Theme.Mono, BackColor = Color.White, BorderStyle = BorderStyle.None
             };
             var frame = new Frame(_logBox, 100) { Dock = DockStyle.Fill, Padding = new Padding(8, 6, 2, 2) };
-            var bottom = new Panel { Dock = DockStyle.Bottom, Height = 38, Padding = new Padding(0, 8, 0, 0) };
-            var open = new FluentButton("Thư mục log", ButtonKind.Secondary);
+            var bottom = new Panel { Dock = DockStyle.Bottom, Height = 38, Padding = new Padding(0, 10, 0, 0) };
+            var open = new FluentButton("Mở thư mục log", ButtonKind.Secondary);
             open.Click += (s, e) => StreamPopupForm.OpenFolder(_f.P.LogsDir);
             int keepDays = 7;
             try { keepDays = RootSettings.Load(_f.P.DataDir).LogKeepDays; } catch { }
