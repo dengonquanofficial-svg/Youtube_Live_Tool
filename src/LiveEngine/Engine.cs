@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using LiveTool.Core;
 
@@ -22,14 +21,10 @@ namespace LiveTool.Engine
         const long DefaultMaxFfmpegRamBytes = 500L * 1024 * 1024;
         const long RamCheckIntervalMs = 30000;
         const long DefaultFlvRefreshSec = 14L * 24 * 3600; // 14 ngày: tránh tràn mốc thời gian FLV 32-bit ở ngày 24.85.
-        static readonly Regex RxInfoFps = new Regex(@"(\d+(?:\.\d+)?)\s*fps", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxStreamVideoFps = new Regex(@"^\s*Stream\s+#0:\d+[^:]*:\s*Video:\s*(.+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxStreamTbr = new Regex(@"\b(\d+(?:\.\d+)?)\s+tbr\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         readonly StreamPaths _p;
         readonly RotatingLog _log;
         readonly StreamStatus _st = new StreamStatus();
-        readonly Dictionary<string, double> _fpsCache = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         readonly long _maxFfmpegRamBytes;
         readonly long _maxSessionSec;
         readonly long _maxSessionMs;
@@ -263,13 +258,7 @@ namespace LiveTool.Engine
                     _st.Speed = snap.Speed;
                     _st.OutTimeSec = snap.OutTimeSec;
                     UpdateCurrentFile();
-                    double effectiveFps = snap.Fps;
-                    if (effectiveFps <= 0 && snap.HasFirstAdvance && _currentSourceFps > 0)
-                    {
-                        double factor = snap.Speed > 0 ? Math.Min(snap.Speed, 1.05) : 1.0;
-                        effectiveFps = Math.Round(_currentSourceFps * factor, 1);
-                    }
-                    _st.Fps = effectiveFps;
+                    _st.Fps = FpsResolver.ComputeEffectiveFps(snap.Fps, snap.MeasuredFps, _currentSourceFps, snap.Speed, snap.HasFirstAdvance);
                 }
                 else
                 {
@@ -663,58 +652,7 @@ namespace LiveTool.Engine
 
         double ResolveVideoFps(VideoItem item)
         {
-            if (item == null || string.IsNullOrEmpty(item.File)) return 0;
-            double cached;
-            if (_fpsCache.TryGetValue(item.File, out cached)) return cached;
-
-            double fps = 0;
-            if (!string.IsNullOrEmpty(item.Info))
-            {
-                var m = RxInfoFps.Match(item.Info);
-                if (m.Success)
-                    double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out fps);
-            }
-            if (fps <= 0)
-                fps = ProbeFpsFromFfmpeg(_p.FfmpegExe, _p.VideoPath(item.File));
-            if (fps > 0) _fpsCache[item.File] = fps;
-            return fps;
-        }
-
-        static double ProbeFpsFromFfmpeg(string ffmpegExe, string videoPath)
-        {
-            try
-            {
-                if (string.IsNullOrEmpty(ffmpegExe) || !File.Exists(ffmpegExe) || !File.Exists(videoPath)) return 0;
-                var psi = new ProcessStartInfo(ffmpegExe, "-hide_banner -nostdin -i " + ProcessUtil.Quote(videoPath))
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true,
-                    StandardErrorEncoding = Encoding.UTF8
-                };
-                using (var p = Process.Start(psi))
-                {
-                    var err = p.StandardError.ReadToEnd();
-                    p.WaitForExit(5000);
-                    if (string.IsNullOrEmpty(err)) return 0;
-                    foreach (var raw in err.Split('\n'))
-                    {
-                        var m = RxStreamVideoFps.Match(raw);
-                        if (!m.Success) continue;
-                        var body = m.Groups[1].Value;
-                        if (body.IndexOf("(attached pic)", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                        var mf = RxInfoFps.Match(body);
-                        double v;
-                        if (mf.Success && double.TryParse(mf.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v > 0 && v <= 240)
-                            return v;
-                        var mt = RxStreamTbr.Match(body);
-                        if (mt.Success && double.TryParse(mt.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v > 0 && v <= 240)
-                            return v;
-                    }
-                }
-            }
-            catch { }
-            return 0;
+            return FpsResolver.ResolveVideoItemFps(_p, item);
         }
 
         void UpdateCurrentFile()

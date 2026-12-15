@@ -44,15 +44,18 @@ namespace LiveTool.Manager
         public static StreamEntry Load(StreamPaths p)
         {
             var st = JsonFile.Read(p.StatusFile, StreamStatus.FromDict);
+            var cfg = StreamConfig.Load(p);
+            bool alive = ProcessUtil.IsEngineRunning(p, st);
+            FpsResolver.EnsureLiveFps(p, cfg, st, alive);
             DateTime cfgStamp = DateTime.MinValue;
             try { if (File.Exists(p.ConfigFile)) cfgStamp = File.GetLastWriteTimeUtc(p.ConfigFile); } catch { }
             return new StreamEntry
             {
                 Paths = p,
-                Config = StreamConfig.Load(p),
+                Config = cfg,
                 Status = st,
                 ConfigLastWriteUtc = cfgStamp,
-                EngineAlive = ProcessUtil.IsEngineRunning(p, st)
+                EngineAlive = alive
             };
         }
     }

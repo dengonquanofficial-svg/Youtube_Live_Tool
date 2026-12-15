@@ -66,7 +66,8 @@ namespace LiveTool.Manager
                     try { new RotatingLog(RootPaths.LogsDirOf(dataDir), "ui").Error(e.Exception.ToString()); } catch { }
                     FluentDialog.Error(null, "Lỗi", e.Exception.Message + "\n\nCác luồng vẫn chạy bình thường. Chi tiết trong logs\\ui-*.log.");
                 };
-                Application.Run(new MainForm(appDir, dataDir));
+                using (var appCtx = new LiveToolAppContext(appDir, dataDir))
+                    Application.Run(appCtx);
             }
             return 0;
         }

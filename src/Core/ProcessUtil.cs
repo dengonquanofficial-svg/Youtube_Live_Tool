@@ -246,11 +246,24 @@ namespace LiveTool.Core
             var img = Native.GetProcessImagePathById(st.EnginePid);
             if (!string.IsNullOrEmpty(img))
             {
-                var exe = Path.GetFullPath(p.EngineExe);
-                if (!string.Equals(img, exe, StringComparison.OrdinalIgnoreCase) &&
-                    !img.StartsWith(exe + ".old", StringComparison.OrdinalIgnoreCase) &&
-                    !img.StartsWith(exe + "~RF", StringComparison.OrdinalIgnoreCase))
-                    return false;
+                var candidates = new[]
+                {
+                    Path.GetFullPath(p.EngineExe),
+                    Path.GetFullPath(Path.Combine(RootPaths.BinDirOf(p.DataDir), StreamPaths.EngineExeName)),
+                    Path.GetFullPath(Path.Combine(p.Dir, StreamPaths.EngineExeName))
+                };
+                bool matched = false;
+                foreach (var exe in candidates)
+                {
+                    if (string.Equals(img, exe, StringComparison.OrdinalIgnoreCase) ||
+                        img.StartsWith(exe + ".old", StringComparison.OrdinalIgnoreCase) ||
+                        img.StartsWith(exe + "~RF", StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) return false;
             }
             else
             {
@@ -422,16 +435,16 @@ namespace LiveTool.Core
             }
         }
 
-        /// <summary>Dọn các file *.old-* đã thôi chạy trong thư mục.</summary>
+        /// <summary>Dọn các file tạm/cũ (*.old-*, *.install-*.tmp, ffprobe.exe, LiveView.exe, LiveTool.exe, *.pdb) trong thư mục chương trình.</summary>
         public static void CleanOldBinaries(string dir)
         {
             try
             {
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
-                foreach (var pat in new[] { "*.old-*", "*~RF*.TMP" })
+                foreach (var pat in new[] { "*.old-*", "*~RF*.TMP", "*.install-*.tmp", "*.pdb", "ffprobe.exe", "LiveView.exe", "LiveTool.exe" })
                     foreach (var old in Directory.GetFiles(dir, pat))
                     {
-                        try { File.Delete(old); } catch { }
+                        try { File.SetAttributes(old, FileAttributes.Normal); File.Delete(old); } catch { }
                     }
             }
             catch { }

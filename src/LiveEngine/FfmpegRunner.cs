@@ -19,6 +19,7 @@ namespace LiveTool.Engine
         public double BitrateKbps;
         public double Speed;
         public double Fps;
+        public double MeasuredFps;
     }
 
     /// <summary>
@@ -152,6 +153,9 @@ namespace LiveTool.Engine
         double _bitrateKbps;
         double _speed;
         double _fps;
+        long _fpsWindowStartMonoMs;
+        long _fpsWindowStartFrame;
+        double _measuredFps;
 
         public long StartedMonoMs { get; private set; }
         public long StartTimeUtcTicks { get; private set; }
@@ -194,7 +198,8 @@ namespace LiveTool.Engine
                     OutTimeSec = _outTimeSec,
                     BitrateKbps = _bitrateKbps,
                     Speed = _speed,
-                    Fps = _fps
+                    Fps = _fps,
+                    MeasuredFps = _measuredFps
                 };
             }
         }
@@ -244,6 +249,9 @@ namespace LiveTool.Engine
                 _bitrateKbps = 0;
                 _speed = 0;
                 _fps = 0;
+                _fpsWindowStartMonoMs = 0;
+                _fpsWindowStartFrame = 0;
+                _measuredFps = 0;
             }
 
             proc.Start();
@@ -313,12 +321,33 @@ namespace LiveTool.Engine
                 long fr;
                 if (long.TryParse(val, out fr) && fr > 0)
                 {
+                    long nowMono = VnClock.MonoMs;
                     lock (_statsLock)
                     {
                         if (fr > _lastFrame)
                         {
                             _lastFrame = fr;
-                            if (_hasFirstAdvance) _lastAdvanceMonoMs = VnClock.MonoMs;
+                            if (_hasFirstAdvance) _lastAdvanceMonoMs = nowMono;
+                            if (_fpsWindowStartFrame <= 0)
+                            {
+                                _fpsWindowStartFrame = fr;
+                                _fpsWindowStartMonoMs = nowMono;
+                            }
+                            else
+                            {
+                                long elapsedMs = nowMono - _fpsWindowStartMonoMs;
+                                if (elapsedMs >= 1500)
+                                {
+                                    if (elapsedMs <= 15000)
+                                    {
+                                        double mf = (fr - _fpsWindowStartFrame) * 1000.0 / elapsedMs;
+                                        if (mf >= 1.0 && mf <= 240.0)
+                                            _measuredFps = Math.Round(mf, 1);
+                                    }
+                                    _fpsWindowStartFrame = fr;
+                                    _fpsWindowStartMonoMs = nowMono;
+                                }
+                            }
                         }
                     }
                 }

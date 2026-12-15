@@ -36,10 +36,14 @@ namespace LiveTool.Manager
         EventWaitHandle _showEvent;
         RegisteredWaitHandle _showWait;
         int _scanning;
+        bool _initialScanDone;
+        int _minimizedTick;
         bool _closingConfirmed;
         bool _forceQuit;
         bool _mainHiddenByUser;
         bool _exiting;
+
+        public event EventHandler ExitRequested;
 
         public MainForm(string appDir, string dataDir)
         {
@@ -71,7 +75,7 @@ namespace LiveTool.Manager
             openAll.Click += (s, e) => OpenAllPopups();
             tileAll.Click += (s, e) => TilePopups();
             settings.Click += (s, e) => OpenSettings();
-            UiKit.Hint(title, "Màn chính chỉ để xem, thêm và xoá luồng, hoặc mở pop-up điều khiển từng luồng. Đóng màn chính không ảnh hưởng luồng đang chạy.");
+            UiKit.Hint(title, "Màn chính để xem, thêm, xoá luồng và cài đặt. Đóng màn chính chỉ ẩn màn chính, toàn bộ pop-up luồng trên Taskbar vẫn giữ nguyên.");
             UiKit.Hint(_clockLabel, "Đồng hồ chuẩn Việt Nam (UTC+7 cố định), không phụ thuộc múi giờ Windows của VPS.");
             UiKit.Hint(openAll, "Mở cửa sổ pop-up nhỏ gọn cho toàn bộ luồng (tối đa " + MaxPopups + " pop-up cùng lúc).");
             UiKit.Hint(tileAll, "Sắp xếp gọn toàn bộ pop-up đang mở thành lưới trên màn hình.");
@@ -232,7 +236,10 @@ namespace LiveTool.Manager
         {
             bool hasOpenPopups = OpenPopupCount > 0;
             bool mainVisible = Visible && WindowState != FormWindowState.Minimized;
-            if (!mainVisible && !hasOpenPopups) return;
+            if (_initialScanDone && !mainVisible && !hasOpenPopups)
+            {
+                if ((++_minimizedTick % 3) != 0) return;
+            }
 
             if (Interlocked.CompareExchange(ref _scanning, 1, 0) != 0) return;
             Task.Run(() =>
@@ -266,12 +273,13 @@ namespace LiveTool.Manager
         void ApplyScanResult(List<string> missing, List<StreamEntry> entries)
         {
             if (IsDisposed) return;
+            _initialScanDone = true;
             _lastEntries = entries;
 
             var byDir = new Dictionary<string, StreamEntry>(StringComparer.OrdinalIgnoreCase);
             foreach (var e in entries) byDir[e.Paths.Dir] = e;
 
-            // Cập nhật mọi pop-up đang mở (kể cả khi thu nhỏ dưới khay để đổi màu biểu tượng khay).
+            // Cập nhật mọi pop-up đang mở (kể cả khi thu nhỏ trên Taskbar để cập nhật tiêu đề và chấm màu icon).
             foreach (var kv in _popups.ToArray())
             {
                 var pf = kv.Value;
@@ -280,6 +288,9 @@ namespace LiveTool.Manager
                 if (byDir.TryGetValue(kv.Key, out match))
                     pf.ApplySnapshot(match);
             }
+
+            // Đảm bảo mọi luồng đang chạy/chờ lịch đều luôn có pop-up trên Taskbar (không bao giờ mất hút cả pop-up lẫn taskbar).
+            EnsureActiveStreamPopups(entries);
 
             if (!Visible || WindowState == FormWindowState.Minimized) return;
 
@@ -315,9 +326,29 @@ namespace LiveTool.Manager
             if (needLayout) _page.PerformLayout();
         }
 
-        StreamPopupForm CreateAndShowPopup(StreamPaths p, StreamConfig cfg, int detailsPage, bool activate)
+        static bool IsEntryActive(StreamEntry e)
         {
-            var pf = new StreamPopupForm(p, cfg, detailsPage, RefreshAllAsync, ShowMainWindow);
+            return e != null && (e.EngineAlive || (e.Config != null && e.Config.RunMode != RunModes.Stopped));
+        }
+
+        void EnsureActiveStreamPopups(List<StreamEntry> entries)
+        {
+            if (IsDisposed || _exiting || entries == null) return;
+            foreach (var e in entries)
+            {
+                if (!IsEntryActive(e) || e.Config == null) continue;
+                StreamPopupForm existing;
+                if (_popups.TryGetValue(e.Paths.Dir, out existing) && existing != null && !existing.IsDisposed)
+                    continue;
+                if (OpenPopupCount >= MaxPopups) break;
+                var pf = CreateAndShowPopup(e.Paths, e.Config, -1, false, true);
+                pf.ApplySnapshot(e);
+            }
+        }
+
+        StreamPopupForm CreateAndShowPopup(StreamPaths p, StreamConfig cfg, int detailsPage, bool activate, bool honorSavedMinimized = false)
+        {
+            var pf = new StreamPopupForm(p, cfg, detailsPage, RefreshAllAsync, ShowMainWindow, activate, honorSavedMinimized);
             var key = p.Dir;
             pf.FormClosed += (s, e) => OnPopupClosed(key);
             _popups[key] = pf;
@@ -331,9 +362,14 @@ namespace LiveTool.Manager
             _popups.Remove(key);
             if (!_exiting && _mainHiddenByUser && OpenPopupCount == 0 && !IsDisposed)
             {
-                _forceQuit = true;
-                _closingConfirmed = true;
-                Close();
+                var entries = StreamRepository.Scan(_appDir, _dataDir);
+                EnsureActiveStreamPopups(entries);
+                if (OpenPopupCount == 0)
+                {
+                    _forceQuit = true;
+                    _closingConfirmed = true;
+                    Close();
+                }
             }
         }
 
@@ -342,7 +378,7 @@ namespace LiveTool.Manager
             StreamPopupForm existing;
             if (_popups.TryGetValue(p.Dir, out existing) && existing != null && !existing.IsDisposed)
             {
-                existing.RestoreFromTray();
+                existing.RestoreWindow();
                 if (detailsPage >= 0) existing.OpenDetails(detailsPage);
                 return existing;
             }
@@ -375,7 +411,7 @@ namespace LiveTool.Manager
                 StreamPopupForm existing;
                 if (_popups.TryGetValue(e.Paths.Dir, out existing) && existing != null && !existing.IsDisposed)
                 {
-                    existing.RestoreFromTray();
+                    existing.RestoreWindow();
                     opened++;
                     continue;
                 }
@@ -396,7 +432,7 @@ namespace LiveTool.Manager
             {
                 var pf = kv.Value;
                 if (pf == null || pf.IsDisposed) continue;
-                if (!pf.Visible) pf.RestoreFromTray();
+                if (!pf.Visible || pf.WindowState == FormWindowState.Minimized) pf.RestoreWindow();
                 list.Add(pf);
             }
             if (list.Count == 0) return;
@@ -421,30 +457,13 @@ namespace LiveTool.Manager
         {
             if (!_forceQuit && !_closingConfirmed && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
             {
+                var entries = _initialScanDone ? _lastEntries : StreamRepository.Scan(_appDir, _dataDir);
+                EnsureActiveStreamPopups(entries);
                 if (OpenPopupCount > 0)
                 {
                     e.Cancel = true;
                     HideMainWindow();
                     return;
-                }
-
-                int running = 0, scheduled = 0;
-                foreach (var s in StreamRepository.Scan(_appDir, _dataDir))
-                {
-                    if (s.Config == null) continue;
-                    if (s.Config.RunMode == RunModes.Running) running++;
-                    else if (s.Config.RunMode == RunModes.Scheduled) scheduled++;
-                }
-                if (running + scheduled > 0)
-                {
-                    string msg = (running > 0 ? running + " luồng đang phát" : "") + (running > 0 && scheduled > 0 ? " và " : "") +
-                          (scheduled > 0 ? scheduled + " luồng theo lịch" : "") + " vẫn tiếp tục chạy.";
-                    if (!FluentDialog.Confirm(this, "Đóng màn chính?", msg,
-                        "Muốn dừng luồng nào thì mở cửa sổ của luồng đó và bấm Dừng.", "Đóng", false))
-                    {
-                        e.Cancel = true;
-                        return;
-                    }
                 }
                 _closingConfirmed = true;
             }
@@ -464,6 +483,8 @@ namespace LiveTool.Manager
             }
             _popups.Clear();
             base.OnFormClosed(e);
+            var h = ExitRequested;
+            if (h != null) h(this, EventArgs.Empty);
         }
 
         protected override void Dispose(bool disposing)
@@ -611,6 +632,31 @@ namespace LiveTool.Manager
             using (var f = new GlobalSettingsForm(_appDir, _dataDir)) f.ShowDialog(this);
             CheckRecoveryAsync();
             RefreshAllAsync();
+        }
+    }
+
+    /// <summary>
+    /// Vòng đời ứng dụng tách biệt: không gắn base.MainForm để khi người dùng đóng/ẩn MainForm,
+    /// các pop-up luồng vẫn chạy ổn định trên Taskbar và chỉ thoát tiến trình UI khi thực sự ExitRequested.
+    /// </summary>
+    public sealed class LiveToolAppContext : ApplicationContext
+    {
+        public MainForm MainFormWindow { get; private set; }
+
+        public LiveToolAppContext(string appDir, string dataDir)
+        {
+            MainFormWindow = new MainForm(appDir, dataDir);
+            MainFormWindow.ExitRequested += (s, e) => ExitThread();
+            MainFormWindow.Show();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && MainFormWindow != null && !MainFormWindow.IsDisposed)
+            {
+                try { MainFormWindow.Dispose(); } catch { }
+            }
+            base.Dispose(disposing);
         }
     }
 }

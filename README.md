@@ -1,10 +1,10 @@
-# Youtube Live Tool 2.0.2
+# Youtube Live Tool 2.0.3
 
 Công cụ phát livestream YouTube 24/7 cho Windows (Windows 7 SP1 trở lên / Server 2012 R2+): kiến trúc **Hybrid** siêu nhẹ để treo ổn định **tới 30 luồng đồng thời** hàng tháng, hàng năm mà không rò rỉ tài nguyên.
 
-**Phiên bản:** 2.0.2 · **Hệ điều hành:** Windows 7 SP1 trở lên (.NET Framework 4.8)
+**Phiên bản:** 2.0.3 · **Hệ điều hành:** Windows 7 SP1 trở lên (.NET Framework 4.8)
 
-## Kiến trúc & Điểm mới v2.0.2
+## Kiến trúc & Điểm mới v2.0.3
 - **Tầng phát cô lập 100% & chạy dài hạn không rò rỉ (`Zero Leak`, `Zero SPOF`):**
   - Mỗi luồng chạy 1 tiến trình `LiveEngine.exe` (`x86` siêu nhẹ, ~11–12 MB Private RAM) + 1 `ffmpeg.exe` + 1 `KillOnCloseJob`.
   - Đóng/thu hồi tường minh `StandardInput`/`StandardOutput`/`StandardError` và luồng đọc ống dẫn sau mỗi lần restart FFmpeg (0 rò rỉ handle/RAM qua hàng nghìn lần kết nối lại).
@@ -15,7 +15,10 @@ Công cụ phát livestream YouTube 24/7 cho Windows (Windows 7 SP1 trở lên /
   - Mặc định kiểm tra chuẩn YouTube Live (`MaxKeyframeSec = 4`, cảnh báo thiếu audio, VFR, 10-bit, âm thanh > 2 kênh / sai sample rate, phát hiện cờ xoay `rotate=90/270` của video điện thoại).
   - Công cụ **Chuẩn hoá** căn chỉnh đồng bộ hình–tiếng bằng `aresample=44100:async=1:first_pts=0,apad -shortest`, ép CFR + `nal-hrd=cbr` + `-bf 2` + `bt709` (HD+) và tự xoay/đảo chiều khung hình theo cờ xoay gốc để playlist chạy `-c copy` mượt, 0 cảnh báo `Non-monotonic DTS`.
   - Bảo vệ độ dài đường dẫn an toàn `<= 235` ký tự ngay khi nhập video (`VideoImporter`) để tương thích `MAX_PATH` trên Windows 7 SP1.
-- **Tầng giao diện hợp nhất (1 tiến trình UI):** `YoutubeLiveTool.exe` quản lý Màn chính và tối đa 30 cửa sổ pop-up siêu gọn (`248×134`, tên luồng + trạng thái màu ở hàng đầu, lưới thông số 2×2 và 3 nút thao tác) trong cùng 1 tiến trình (~47 MB tổng khi mở đủ 30 pop-up), có nút **Mở tất cả pop-up** và **Xếp lưới pop-up**, tự khóa toàn bộ thao tác chỉnh sửa trong cửa sổ Chi tiết (Video / Lịch phát / Stream key) khi luồng đang hoạt động. Bấm **X** ở màn chính khi còn pop-up mở sẽ ẩn màn chính để giữ nguyên toàn bộ pop-up & biểu tượng khay (mở lại qua shortcut hoặc chuột phải biểu tượng khay → **Mở màn chính**).
+- **Tầng giao diện hợp nhất & tách bạch Taskbar (`MainForm` vs Pop-up Luồng):** `YoutubeLiveTool.exe` quản lý Màn chính và tối đa 30 cửa sổ pop-up siêu gọn (`248×134`, tên luồng + trạng thái màu ở hàng đầu, lưới thông số 2×2 và 3 nút thao tác) trong cùng 1 tiến trình (~47 MB tổng khi mở đủ 30 pop-up), có nút **Mở tất cả pop-up** và **Xếp lưới pop-up**, tự khóa toàn bộ thao tác chỉnh sửa trong cửa sổ Chi tiết (Video / Lịch phát / Stream key) khi luồng đang hoạt động.
+  - Pop-up các luồng dùng nhóm Taskbar (`AppUserModelID`) tách biệt hoàn toàn khỏi Màn chính: mọi luồng đang hoạt động đều luôn tự mở pop-up hiện rõ trên Taskbar (có thể thu nhỏ xuống Taskbar vẫn hiện tên + chấm màu trạng thái, tuyệt đối không ẩn mất), chỉ đóng hẳn khi dừng luồng; menu hệ thống pop-up có mục **Mở màn chính**.
+  - Bấm **X** ở Màn chính khi có pop-up luồng đang mở chỉ ẩn Màn chính khỏi màn hình lẫn Taskbar để chạy ngầm, giữ nguyên toàn bộ pop-up luồng trên Taskbar; mở lại Màn chính bằng shortcut ứng dụng hoặc menu **Mở màn chính** của pop-up.
+  - Tính & bù **FPS** chuẩn xác dùng chung (`FpsResolver` + đo nhịp khung hình thực tế trong `FfmpegRunner`) cho cả các luồng đang chạy dở từ engine phiên bản cũ ngay sau khi cập nhật mà không cần khởi động lại luồng.
 - **Nhỏ gọn tối đa (bỏ hoàn toàn `ffprobe.exe`):** Dùng 1 bản `ffmpeg.exe` 6.1.1-essentials thuần `msvcrt.dll` trong `%LocalAppData%\YoutubeLiveTool\app\`.
 - **Đồng hồ chuẩn Việt Nam (UTC+7):** Lịch phát hỗ trợ chọn đầy đủ Ngày + Giờ (`00–23`) + Phút (`00–59`) theo giờ Việt Nam (`+07:00`, miễn nhiễm với ISO không offset trên VPS khác múi giờ); toàn bộ bộ đếm nội bộ dùng `Stopwatch` (`VnClock.MonoMs`).
 - **Cài đặt 1-click, Gỡ sạch & Windows Service Session 0:**
@@ -25,7 +28,7 @@ Công cụ phát livestream YouTube 24/7 cho Windows (Windows 7 SP1 trở lên /
 ## Cài đặt & Nâng cấp (1 file `.exe` duy nhất)
 1. Tải **duy nhất 1 file** `YoutubeLiveTool-Setup.exe` (~29 MB) — vừa là trình cài đặt mới, vừa là trình nâng cấp tự động:
    - **Nếu máy chưa có phần mềm:** nhấp đúp để cài gọn vào `%LocalAppData%\YoutubeLiveTool\app\`, gợi ý lưu dữ liệu sang ổ ngoài NTFS trống nhiều nhất (ví dụ `D:\YoutubeLiveTool`), bấm **Cài đặt và mở ngay**.
-   - **Nếu máy đã cài sẵn bản cũ (`v1.0.x` hoặc `v2.0.x`):** nhấp đúp sẽ **tự nhận diện bản cũ**, giữ nguyên **100% dữ liệu & cấu hình luồng**, tự dọn tác vụ tự phục hồi `v1` cũ và **không ngắt các luồng đang phát**.
+   - **Nếu máy đã cài sẵn bản cũ (`v1.0.x` hoặc `v2.0.x`):** nhấp đúp sẽ **tự nhận diện bản cũ**, giữ nguyên **100% dữ liệu & cấu hình luồng**, tự dọn tệp cũ dư thừa (`LiveView.exe`, `ffprobe.exe`, `_bin\`, exe v1.x) lẫn tác vụ tự phục hồi `v1` cũ và **không ngắt các luồng đang phát**.
 2. Sau khi cài hoặc nâng cấp xong, bạn có thể xoá file `YoutubeLiveTool-Setup.exe` mà không ảnh hưởng phần mềm.
 3. Muốn gỡ bỏ: mở **Settings → Apps** (hoặc Control Panel → Programs and Features) → chọn **Youtube Live Tool** (hoặc bấm shortcut **Gỡ cài đặt Youtube Live Tool** trong Start Menu). Mặc định giữ lại thư mục dữ liệu trừ khi bạn tick chọn xoá.
 

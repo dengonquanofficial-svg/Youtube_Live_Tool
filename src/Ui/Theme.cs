@@ -58,7 +58,6 @@ namespace LiveTool.Ui
         public static readonly Font SmallBold = MakeSemibold(8.25f);
         public static readonly Font Subtitle = MakeSemibold(10f);
         public static readonly Font Title = MakeSemibold(13f);
-        public static readonly Font StatusBig = MakeSemibold(11f);
         public static readonly Font Mono = new Font("Consolas", 9f);
 
         public static void ApplyForm(Form f)

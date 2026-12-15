@@ -13,39 +13,56 @@ namespace LiveTool.Manager
 {
     /// <summary>
     /// Cửa sổ pop-up siêu gọn của một luồng (248×134) chạy chung tiến trình UI với MainForm:
-    /// hàng 1 gồm tên luồng căn trái + trạng thái màu căn phải; giữa là lưới thông số 2×2; dưới cùng là các nút thao tác.
+    /// luôn hiện trên Taskbar riêng biệt (tách khỏi Màn chính), hỗ trợ thu nhỏ xuống Taskbar và chỉ đóng hẳn khi dừng.
     /// </summary>
     public sealed class StreamPopupForm : Form
     {
+        const int SC_OPEN_MAIN = 0x1000;
+
         internal readonly StreamPaths P;
         internal StreamConfig Cfg;
         readonly Action _requestRefresh;
+        readonly Action _showMain;
         readonly Label _name;
         readonly StatusPill _statusPill;
         readonly FluentButton _start, _stop, _details;
         readonly Dictionary<string, Label> _m = new Dictionary<string, Label>();
-        readonly NotifyIcon _tray;
-        readonly ContextMenuStrip _trayMenu;
-        Icon _baseIcon, _trayIcon;
-        Color _trayColor = Color.Empty;
-        string _trayText = "";
+        Icon _baseIcon, _statusIcon;
+        Color _iconColor = Color.Empty;
         DetailsForm _detailsForm;
+        Point _lastNormalLocation;
+        bool _showWithoutActivation;
+        bool _shown;
+        bool _wasMinimized;
         bool _closeConfirmed;
         bool _stopping;
         bool _runNowMode;
         bool _normalizing;
         DateTime _cfgStamp = DateTime.MinValue;
 
-        /// <summary>Đặt true khi MainForm đóng để thoát UI: đóng mọi pop-up mà không dừng luồng.</summary>
+        /// <summary>Đặt true khi thoát hẳn tiến trình UI: đóng mọi pop-up mà không dừng luồng.</summary>
         public bool ForceCloseWithoutStopping { get; set; }
 
         internal bool IsStreamActive { get { return Cfg.RunMode != RunModes.Stopped || ProcessUtil.IsEngineRunning(P); } }
 
-        public StreamPopupForm(StreamPaths p, StreamConfig cfg, int detailsPage, Action requestRefresh, Action showMain = null)
+        internal string GetMetricText(string key)
+        {
+            Label lbl;
+            return _m.TryGetValue(key, out lbl) ? lbl.Text : "";
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return _showWithoutActivation; }
+        }
+
+        public StreamPopupForm(StreamPaths p, StreamConfig cfg, int detailsPage, Action requestRefresh, Action showMain = null, bool activate = true, bool honorSavedMinimized = false)
         {
             P = p;
             Cfg = cfg;
             _requestRefresh = requestRefresh;
+            _showMain = showMain;
+            _showWithoutActivation = !activate;
 
             SuspendLayout();
             Theme.ApplyForm(this);
@@ -53,6 +70,7 @@ namespace LiveTool.Manager
             Text = title;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
+            ShowInTaskbar = true;
             ClientSize = new Size(248, 134);
             StartPosition = FormStartPosition.Manual;
             try { _baseIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = _baseIcon; } catch { }
@@ -148,115 +166,182 @@ namespace LiveTool.Manager
             ResumeLayout(true);
             LayoutHeader();
 
-            _trayMenu = new ContextMenuStrip { Renderer = new FlatMenuRenderer(), ShowImageMargin = false, Font = Theme.Body };
-            _trayMenu.Items.Add("Mở cửa sổ", null, (s, e) => RestoreFromTray());
-            _trayMenu.Items.Add("Chi tiết", null, (s, e) => { RestoreFromTray(); OpenDetails(0); });
-            if (showMain != null)
-            {
-                _trayMenu.Items.Add(new ToolStripSeparator());
-                _trayMenu.Items.Add("Mở màn chính", null, (s, e) => showMain());
-            }
-            _tray = new NotifyIcon { Icon = _baseIcon ?? SystemIcons.Application, Text = Trim63(title), ContextMenuStrip = _trayMenu, Visible = false };
-            _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
-            Resize += (s, e) => { if (WindowState == FormWindowState.Minimized) HideToTray(); };
-
-            PlaceWindow();
+            PlaceWindow(honorSavedMinimized);
             Shown += (s, e) =>
             {
+                _shown = true;
+                _showWithoutActivation = false;
                 RefreshImmediate();
                 if (detailsPage >= 0) OpenDetails(detailsPage);
             };
         }
 
-        static string Trim63(string s) { return s.Length > 63 ? s.Substring(0, 62) + "…" : s; }
-
-        void HideToTray()
+        protected override void OnHandleCreated(EventArgs e)
         {
-            _tray.Visible = true;
-            ShowInTaskbar = false;
-            Hide();
-            if (_detailsForm != null && _detailsForm.Visible) _detailsForm.Hide();
+            base.OnHandleCreated(e);
+            TaskbarHelper.SetWindowAppId(Handle, TaskbarHelper.StreamGroupAppId(P.DataDir), true);
+            if (_showMain != null)
+            {
+                try
+                {
+                    IntPtr sysMenu = Native.GetSystemMenu(Handle, false);
+                    if (sysMenu != IntPtr.Zero)
+                    {
+                        Native.AppendMenu(sysMenu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
+                        Native.AppendMenu(sysMenu, Native.MF_STRING, (UIntPtr)SC_OPEN_MAIN, "Mở màn chính");
+                    }
+                }
+                catch { }
+            }
         }
 
-        public void RestoreFromTray()
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            TaskbarHelper.ClearWindowAppId(Handle);
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_SYSCOMMAND && _showMain != null && ((unchecked((int)(long)m.WParam) & 0xFFF0) == SC_OPEN_MAIN))
+            {
+                _showMain();
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        public void RestoreWindow()
         {
             if (IsDisposed) return;
             ShowInTaskbar = true;
-            Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            _tray.Visible = false;
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized)
+            {
+                if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_RESTORE);
+                WindowState = FormWindowState.Normal;
+            }
+            if (Left > -10000 && Top > -10000) _lastNormalLocation = Location;
+            SavePlacementNow();
+            if (IsHandleCreated) Native.SetForegroundWindow(Handle);
             Activate();
             RefreshImmediate();
         }
 
-        void UpdateTray(Color c, string text)
+        void UpdateWindowIcon(Color c)
         {
-            var trimmed = Trim63(text ?? "");
-            if (trimmed != _trayText)
-            {
-                _trayText = trimmed;
-                _tray.Text = trimmed;
-            }
-            if (c == _trayColor || _baseIcon == null) return;
-            _trayColor = c;
+            if (c == _iconColor || _baseIcon == null) return;
+            _iconColor = c;
+            IntPtr h = IntPtr.Zero;
             try
             {
-                using (var bmp = new Bitmap(16, 16))
+                using (var bmp = new Bitmap(32, 32))
                 {
                     using (var g = Graphics.FromImage(bmp))
                     {
                         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                        using (var small = new Icon(_baseIcon, 16, 16)) g.DrawIcon(small, new Rectangle(0, 0, 16, 16));
-                        using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, 7, 7, 9, 9);
-                        using (var b = new SolidBrush(c)) g.FillEllipse(b, 8, 8, 7, 7);
+                        using (var small = new Icon(_baseIcon, 32, 32)) g.DrawIcon(small, new Rectangle(0, 0, 32, 32));
+                        using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, 16, 16, 15, 15);
+                        using (var b = new SolidBrush(c)) g.FillEllipse(b, 18, 18, 11, 11);
                     }
-                    var h = bmp.GetHicon();
+                    h = bmp.GetHicon();
                     Icon icon;
                     using (var tmp = Icon.FromHandle(h)) icon = (Icon)tmp.Clone();
-                    Native.DestroyIcon(h);
-                    _tray.Icon = icon;
-                    if (_trayIcon != null) _trayIcon.Dispose();
-                    _trayIcon = icon;
+                    var prev = _statusIcon;
+                    _statusIcon = icon;
+                    Icon = icon;
+                    if (prev != null) prev.Dispose();
                 }
             }
             catch { }
+            finally
+            {
+                if (h != IntPtr.Zero) Native.DestroyIcon(h);
+            }
         }
 
         // ======================= Vị trí cửa sổ =======================
 
         string PlacementFile { get { return Path.Combine(P.StateDir, "window.txt"); } }
 
-        void PlaceWindow()
+        void PlaceWindow(bool honorSavedMinimized)
         {
+            bool savedMin = false;
+            bool loadedPos = false;
             try
             {
                 if (File.Exists(PlacementFile))
                 {
-                    var parts = File.ReadAllText(PlacementFile).Split(',');
+                    var parts = File.ReadAllText(PlacementFile).Trim().Split(',');
                     int x, y;
-                    if (parts.Length == 2 && int.TryParse(parts[0], out x) && int.TryParse(parts[1], out y))
+                    if (parts.Length >= 2 && int.TryParse(parts[0], out x) && int.TryParse(parts[1], out y) && x > -10000 && y > -10000)
                     {
                         var r = new Rectangle(x, y, Width, Height);
-                        if (Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r))) { Location = new Point(x, y); return; }
+                        if (Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(r)))
+                        {
+                            Location = new Point(x, y);
+                            loadedPos = true;
+                        }
                     }
+                    if (parts.Length >= 3 && string.Equals(parts[2].Trim(), "min", StringComparison.OrdinalIgnoreCase))
+                        savedMin = true;
                 }
             }
             catch { }
 
-            int index = 0;
-            try
+            if (!loadedPos)
             {
-                var dirs = Directory.GetDirectories(Path.GetDirectoryName(P.Dir))
-                    .Where(d => !Path.GetFileName(d).StartsWith("."))
-                    .OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
-                index = Math.Max(0, dirs.FindIndex(d => string.Equals(d, P.Dir, StringComparison.OrdinalIgnoreCase)));
+                int index = 0;
+                try
+                {
+                    var dirs = Directory.GetDirectories(Path.GetDirectoryName(P.Dir))
+                        .Where(d => !Path.GetFileName(d).StartsWith("."))
+                        .OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+                    index = Math.Max(0, dirs.FindIndex(d => string.Equals(d, P.Dir, StringComparison.OrdinalIgnoreCase)));
+                }
+                catch { }
+                var wa = Screen.PrimaryScreen.WorkingArea;
+                int cols = Math.Max(1, wa.Width / (Width + 6));
+                int rows = Math.Max(1, wa.Height / (Height + 6));
+                int slot = index % (cols * rows);
+                Location = new Point(wa.Left + (slot % cols) * (Width + 6), wa.Top + (slot / cols) * (Height + 6));
             }
-            catch { }
-            var wa = Screen.PrimaryScreen.WorkingArea;
-            int cols = Math.Max(1, wa.Width / (Width + 6));
-            int rows = Math.Max(1, wa.Height / (Height + 6));
-            int slot = index % (cols * rows);
-            Location = new Point(wa.Left + (slot % cols) * (Width + 6), wa.Top + (slot / cols) * (Height + 6));
+
+            _lastNormalLocation = Location;
+            if (honorSavedMinimized && savedMin)
+            {
+                WindowState = FormWindowState.Minimized;
+                _wasMinimized = true;
+            }
+        }
+
+        protected override void OnLocationChanged(EventArgs e)
+        {
+            base.OnLocationChanged(e);
+            if (_shown && WindowState == FormWindowState.Normal && Visible && Left > -10000 && Top > -10000)
+                _lastNormalLocation = Location;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (!_shown) return;
+            if (WindowState == FormWindowState.Minimized)
+            {
+                if (!_wasMinimized)
+                {
+                    _wasMinimized = true;
+                    SavePlacementNow();
+                }
+            }
+            else if (_wasMinimized)
+            {
+                _wasMinimized = false;
+                if (WindowState == FormWindowState.Normal && Left > -10000 && Top > -10000)
+                    _lastNormalLocation = Location;
+                SavePlacementNow();
+                RefreshImmediate();
+            }
         }
 
         protected override void OnResizeEnd(EventArgs e)
@@ -267,8 +352,16 @@ namespace LiveTool.Manager
 
         public void SavePlacementNow()
         {
-            if (!IsHandleCreated || WindowState != FormWindowState.Normal || !Visible) return;
-            try { JsonFile.WriteTextAtomic(PlacementFile, Left + "," + Top); } catch { }
+            if (!IsHandleCreated) return;
+            try
+            {
+                if (WindowState == FormWindowState.Normal && Visible && Left > -10000 && Top > -10000)
+                    _lastNormalLocation = Location;
+                if (_lastNormalLocation.X <= -10000 || _lastNormalLocation.Y <= -10000) return;
+                var content = _lastNormalLocation.X + "," + _lastNormalLocation.Y + (WindowState == FormWindowState.Minimized ? ",min" : "");
+                JsonFile.WriteTextAtomic(PlacementFile, content);
+            }
+            catch { }
         }
 
         // ======================= Cập nhật trạng thái =======================
@@ -366,13 +459,14 @@ namespace LiveTool.Manager
             var color = _stopping ? Theme.Yellow : info.Color;
             var stateText = _stopping ? "Đang ngắt kết nối..." : info.Label;
             var streamTitle = string.IsNullOrEmpty(Cfg.Name) ? P.Name : Cfg.Name;
-            if (Text != streamTitle) Text = streamTitle;
-            UpdateTray(color, streamTitle + " · " + stateText);
+            var pillText = ShortPillLabel(info, st, _stopping);
+            var formTitle = streamTitle + " · " + pillText;
+            if (Text != formTitle) Text = formTitle;
+            UpdateWindowIcon(color);
 
-            if (!Visible) return;
+            if (!Visible || WindowState == FormWindowState.Minimized) return;
 
             if (_name.Text != streamTitle) _name.Text = streamTitle;
-            var pillText = ShortPillLabel(info, st, _stopping);
             bool headerChanged = _statusPill.Text != pillText;
             _statusPill.StatusColor = color;
             if (headerChanged) _statusPill.Text = pillText;
@@ -519,7 +613,7 @@ namespace LiveTool.Manager
             return FluentDialog.Confirm(DialogOwner,
                 closing ? "Dừng luồng \"" + name + "\" và đóng?" : "Dừng luồng \"" + name + "\"?",
                 "Luồng ngắt kết nối hoàn toàn và không tự bật lại." + (Cfg.Schedule.IsScheduled ? " Lịch bắt đầu cũng bị huỷ." : ""),
-                closing ? "Muốn ẩn cửa sổ mà vẫn phát: bấm thu nhỏ (–), cửa sổ xuống khay." : null,
+                closing ? "Muốn thu gọn cửa sổ mà vẫn phát: bấm thu nhỏ (–) xuống thanh tác vụ (Taskbar)." : null,
                 closing ? "Dừng luồng và đóng" : "Dừng luồng", true);
         }
 
@@ -622,6 +716,7 @@ namespace LiveTool.Manager
                 bool active = Cfg.RunMode != RunModes.Stopped || ProcessUtil.IsEngineRunning(P);
                 if (active)
                 {
+                    if (WindowState == FormWindowState.Minimized) RestoreWindow();
                     if (!ConfirmStop(true)) { e.Cancel = true; return; }
                     StopStream();
                     WaitEngineExit();
@@ -636,12 +731,13 @@ namespace LiveTool.Manager
             if (disposing)
             {
                 if (_detailsForm != null && !_detailsForm.IsDisposed) { _detailsForm.Dispose(); _detailsForm = null; }
-                if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
-                if (_trayMenu != null) _trayMenu.Dispose();
-                if (_trayIcon != null) { _trayIcon.Dispose(); _trayIcon = null; }
-                if (_baseIcon != null) { _baseIcon.Dispose(); _baseIcon = null; }
             }
             base.Dispose(disposing);
+            if (disposing)
+            {
+                if (_statusIcon != null) { _statusIcon.Dispose(); _statusIcon = null; }
+                if (_baseIcon != null) { _baseIcon.Dispose(); _baseIcon = null; }
+            }
         }
     }
 }

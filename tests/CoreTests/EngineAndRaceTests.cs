@@ -429,6 +429,98 @@ namespace LiveTool.Tests
             }
         }
 
+        public static void Fps_Fallback_On_AlreadyRunning_Old_Engine_Status(TestContext ctx)
+        {
+            Assert.Equal(29.97, FpsResolver.ParseFpsFromInfo("1920x1080 29.97fps H.264 / AAC 44.1kHz"));
+            Assert.Equal(29.97, FpsResolver.ParseFpsFromInfo("1920x1080 29,97fps H.264 / AAC 44.1kHz"));
+            Assert.Equal(60.0, FpsResolver.ParseFpsFromInfo("1280x720 60 fps H.264"));
+
+            var dataDir = Path.Combine(ctx.Root, "old_engine_fps");
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(dataDir), "RunningOldEngine"), ctx.AppDir);
+            sp.EnsureDirs();
+
+            var clip15 = sp.VideoPath("clip15.mp4");
+            using (var p = Process.Start(new ProcessStartInfo(ctx.FfmpegExe,
+                "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=320x240:r=15 -f lavfi -i sine=f=440:r=44100 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 30 -c:a aac -ar 44100 -ac 2 -t 2 " + ProcessUtil.Quote(clip15))
+            { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                p.WaitForExit(20000);
+                Assert.Equal(0, p.ExitCode);
+            }
+
+            // Giữ mutex của engine như một LiveEngine bản cũ đang chạy dở (chưa restart).
+            using (var engineLock = InstanceLock.TryAcquire(InstanceLock.EngineName(sp)))
+            {
+                Assert.NotNull(engineLock, "Must acquire simulated active engine lock");
+
+                // Trường hợp A: status.json của engine cũ ghi Fps=0 nhưng VideoItem.Info có locale cũ (29,97fps).
+                var cfgA = new StreamConfig { Name = "RunningOldEngine", RunMode = RunModes.Running, Server = "demo" };
+                cfgA.SetStreamKey("TEST-KEY-OLD-FPS-1");
+                cfgA.Videos.Add(new VideoItem { File = "clip15.mp4", Info = "1280x720 29,97fps H.264 / AAC 44.1kHz", DurationSec = 2.0, Ok = true });
+                cfgA.Save(sp);
+
+                var stA = new StreamStatus
+                {
+                    State = StreamStates.Live,
+                    Message = "Đang phát",
+                    UpdatedUtc = StreamStatus.Iso(DateTime.UtcNow),
+                    LiveSinceUtc = StreamStatus.Iso(DateTime.UtcNow.AddMinutes(-5)),
+                    BitrateKbps = 2200,
+                    Speed = 1.0,
+                    Fps = 0,
+                    CurrentFile = "clip15.mp4",
+                    RunMode = RunModes.Running
+                };
+                JsonFile.WriteDict(sp.StatusFile, stA.ToDict(), false, false);
+
+                var entryA = LiveTool.Manager.StreamRepository.Load(sp);
+                Assert.True(entryA.EngineAlive, "Simulated old engine must be detected as alive");
+                Assert.True(entryA.Status.Fps >= 29.0 && entryA.Status.Fps <= 31.0, "Case A expected ~30 FPS fallback, got " + entryA.Status.Fps);
+                using (var pfA = new LiveTool.Manager.StreamPopupForm(sp, cfgA, -1, null))
+                {
+                    pfA.ShowInTaskbar = false;
+                    pfA.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+                    pfA.Location = new System.Drawing.Point(-3200, -3200);
+                    pfA.Show();
+                    pfA.ApplySnapshot(entryA);
+                    Assert.Equal("30", pfA.GetMetricText("FPS"));
+                }
+
+                // Trường hợp B: VideoItem.Info trống, phải probe clip15.mp4 thật và nhân theo Speed 0.98.
+                var cfgB = new StreamConfig { Name = "RunningOldEngine", RunMode = RunModes.Running, Server = "demo" };
+                cfgB.SetStreamKey("TEST-KEY-OLD-FPS-2");
+                cfgB.Videos.Add(new VideoItem { File = "clip15.mp4", Info = "", DurationSec = 2.0, Ok = true });
+                cfgB.Save(sp);
+
+                var stB = new StreamStatus
+                {
+                    State = StreamStates.Live,
+                    Message = "Đang phát",
+                    UpdatedUtc = StreamStatus.Iso(DateTime.UtcNow),
+                    LiveSinceUtc = StreamStatus.Iso(DateTime.UtcNow.AddMinutes(-5)),
+                    BitrateKbps = 2200,
+                    Speed = 0.98,
+                    Fps = 0,
+                    CurrentFile = "1/2 · clip15.mp4",
+                    RunMode = RunModes.Running
+                };
+                JsonFile.WriteDict(sp.StatusFile, stB.ToDict(), false, false);
+
+                var entryB = LiveTool.Manager.StreamRepository.Load(sp);
+                Assert.True(entryB.EngineAlive);
+                Assert.True(entryB.Status.Fps >= 14.0 && entryB.Status.Fps <= 16.0, "Case B expected ~14.7 FPS probe fallback, got " + entryB.Status.Fps);
+                using (var pfB = new LiveTool.Manager.StreamPopupForm(sp, cfgB, -1, null))
+                {
+                    pfB.ShowInTaskbar = false;
+                    pfB.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+                    pfB.Location = new System.Drawing.Point(-3200, -3200);
+                    pfB.Show();
+                    pfB.ApplySnapshot(entryB);
+                    Assert.Equal("15", pfB.GetMetricText("FPS"));
+                }
+            }
+        }
+
         static void StopAndWait(StreamPaths sp)
         {
             try

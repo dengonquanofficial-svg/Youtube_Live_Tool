@@ -35,7 +35,7 @@ namespace LiveTool.Setup
 
     public static class InstallerEngine
     {
-        public const string CurrentVersion = "2.0.2";
+        public const string CurrentVersion = "2.0.3";
         const string Prefix = "payload/";
         const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\YoutubeLiveTool";
 
@@ -377,13 +377,128 @@ namespace LiveTool.Setup
                 try { Recovery.Enable(appDir, dataDir); } catch { }
             }
 
-            ProcessUtil.CleanOldBinaries(appDir);
+            if (report != null) report("Dọn tệp dư của phiên bản cũ...", 97);
+            CleanLegacyArtifacts(appDir, dataDir);
 
             if (opts.LaunchAfter)
             {
                 if (report != null) report("Đang mở Youtube Live Tool...", 100);
                 using (Process.Start(new ProcessStartInfo(mainExe) { WorkingDirectory = appDir, UseShellExecute = false })) { }
             }
+        }
+
+        /// <summary>
+        /// Dọn sạch file cũ/rác của v1.x và v2.0.x (LiveView.exe, ffprobe.exe, _bin\, exe v1...) sau khi nâng cấp;
+        /// chỉ xoá các file không bị khoá để tuyệt đối không làm gián đoạn luồng đang live.
+        /// </summary>
+        public static void CleanLegacyArtifacts(string appDir, string dataDir)
+        {
+            ProcessUtil.CleanOldBinaries(appDir);
+            if (string.IsNullOrWhiteSpace(dataDir) || !Directory.Exists(dataDir)) return;
+
+            string normApp = "";
+            try { normApp = NormalizeDirPath(appDir); } catch { }
+            string normData;
+            try { normData = NormalizeDirPath(dataDir); }
+            catch { return; }
+
+            if (string.Equals(normApp, normData, StringComparison.OrdinalIgnoreCase)) return;
+
+            var binDir = RootPaths.BinDirOf(normData);
+            var streamsDir = RootPaths.StreamsDirOf(normData);
+
+            // 1. Chỉ đóng cửa sổ LiveView.exe cũ thuộc DataDir (không chạm vào LiveEngine.exe hay ffmpeg.exe đang phát).
+            try
+            {
+                var binLiveView = Path.Combine(binDir, "LiveView.exe");
+                foreach (var proc in Process.GetProcessesByName("LiveView"))
+                {
+                    using (proc)
+                    {
+                        try
+                        {
+                            var img = Native.GetProcessImagePath(proc);
+                            if (string.IsNullOrEmpty(img)) continue;
+                            bool matchBin = string.Equals(img, binLiveView, StringComparison.OrdinalIgnoreCase);
+                            bool matchStream = img.StartsWith(streamsDir + "\\", StringComparison.OrdinalIgnoreCase);
+                            if (!matchBin && !matchStream) continue;
+                            try { proc.CloseMainWindow(); } catch { }
+                            if (!proc.WaitForExit(1000)) { try { proc.Kill(); proc.WaitForExit(2000); } catch { } }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Dọn thư mục _bin\ của v1 (nếu LiveEngine/ffmpeg v1 đang phát thì Windows giữ khoá file -> tự bỏ qua an toàn).
+            try
+            {
+                if (Directory.Exists(binDir))
+                {
+                    foreach (var pat in new[] { "ffprobe.exe", "LiveView.exe", "ffmpeg.exe", "LiveEngine.exe", "*.old-*", "*.tmp", "*.pdb" })
+                    {
+                        foreach (var f in Directory.GetFiles(binDir, pat))
+                        {
+                            try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } catch { }
+                        }
+                    }
+                    try
+                    {
+                        if (Directory.GetFileSystemEntries(binDir).Length == 0)
+                            Directory.Delete(binDir, false);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            // 3. Dọn bản sao exe thừa đặt trực tiếp trong từng thư mục streams\<tên>\ (khi appDir đã có bản dùng chung).
+            try
+            {
+                bool hasSharedBins = File.Exists(Path.Combine(normApp, "ffmpeg.exe"))
+                    && File.Exists(Path.Combine(normApp, StreamPaths.EngineExeName));
+                if (hasSharedBins && Directory.Exists(streamsDir))
+                {
+                    foreach (var sd in Directory.GetDirectories(streamsDir))
+                    {
+                        var folderName = Path.GetFileName(sd);
+                        if (string.IsNullOrEmpty(folderName) || folderName.StartsWith(StreamProvisioner.StagingPrefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        foreach (var fName in new[] { "ffprobe.exe", "LiveView.exe", "ffmpeg.exe", StreamPaths.EngineExeName })
+                        {
+                            var fp = Path.Combine(sd, fName);
+                            if (!File.Exists(fp)) continue;
+                            try { File.SetAttributes(fp, FileAttributes.Normal); File.Delete(fp); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 4. Dọn file chạy v1 cũ tại gốc DataDir (không bao giờ đụng YoutubeLiveTool-Setup.exe).
+            foreach (var exeName in new[] { "LiveTool.exe", StreamPaths.ToolExeName })
+            {
+                try
+                {
+                    var fp = Path.Combine(normData, exeName);
+                    if (!File.Exists(fp)) continue;
+                    var fvi = FileVersionInfo.GetVersionInfo(fp);
+                    var fv = fvi.FileVersion ?? "";
+                    var pn = fvi.ProductName ?? "";
+                    bool isV1 = fv.StartsWith("1.", StringComparison.Ordinal);
+                    bool isKnownProduct = pn.IndexOf("LiveTool", StringComparison.OrdinalIgnoreCase) >= 0
+                        || pn.IndexOf("Youtube Live Tool", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (isV1 && isKnownProduct)
+                    {
+                        File.SetAttributes(fp, FileAttributes.Normal);
+                        File.Delete(fp);
+                    }
+                }
+                catch { }
+            }
+
+            StreamProvisioner.CleanStaging(normData);
         }
 
         public static void ReplaceZeroDowntime(string tmp, string target)

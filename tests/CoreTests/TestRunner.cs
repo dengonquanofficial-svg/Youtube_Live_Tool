@@ -149,6 +149,7 @@ namespace LiveTool.Tests
                     Tuple.Create("Engine.Flv_Rollover_Periodic_Refresh_RealEngine", (Action)(() => EngineAndRaceTests.Flv_Rollover_Periodic_Refresh_RealEngine(ctx))),
                     Tuple.Create("Engine.Backup_Server_Failover_And_ClassifyError_138", (Action)EngineAndRaceTests.Backup_Server_Failover_And_ClassifyError_138),
                     Tuple.Create("Engine.Live_Copy_Reports_Accurate_Fps", (Action)(() => EngineAndRaceTests.Live_Copy_Reports_Accurate_Fps(ctx))),
+                    Tuple.Create("Engine.Fps_Fallback_On_AlreadyRunning_Old_Engine_Status", (Action)(() => EngineAndRaceTests.Fps_Fallback_On_AlreadyRunning_Old_Engine_Status(ctx))),
 
                     // UI Leaks, Data Safety, Naming, DriveSelector, RotatingLog, Watchdog
                     Tuple.Create("UI.Hint_Zero_Control_And_Form_Leak", (Action)(() => UiLeakAndDataSafetyTests.Hint_Zero_Control_And_Form_Leak(ctx))),
@@ -160,6 +161,7 @@ namespace LiveTool.Tests
                     Tuple.Create("Data.RotatingLog_Concurrent_Tail_And_PartGap", (Action)(() => UiLeakAndDataSafetyTests.RotatingLog_Concurrent_Tail_And_PartGap(ctx))),
                     Tuple.Create("UI.Popup_ApplySnapshot_Syncs_Server_And_ExtraArgs", (Action)(() => UiLeakAndDataSafetyTests.Popup_ApplySnapshot_Syncs_Server_And_ExtraArgs(ctx))),
                     Tuple.Create("UI.MainForm_Close_Keeps_Popups_And_ShowEvent_Restores", (Action)(() => UiLeakAndDataSafetyTests.MainForm_Close_Keeps_Popups_And_ShowEvent_Restores(ctx))),
+                    Tuple.Create("UI.Taskbar_Separation_NoTrayHide_And_AutoOpen_Active_Streams", (Action)(() => UiLeakAndDataSafetyTests.Taskbar_Separation_NoTrayHide_And_AutoOpen_Active_Streams(ctx))),
                     Tuple.Create("UI.DetailsLock_CompactPopup_UnifiedSettings_And_TimePicker", (Action)(() => UiLeakAndDataSafetyTests.DetailsLock_CompactPopup_UnifiedSettings_And_TimePicker(ctx))),
                     Tuple.Create("UI.Audit_All_Forms_No_Button_Clipping", (Action)(() => UiLeakAndDataSafetyTests.Audit_All_Forms_No_Button_Clipping(ctx))),
                     Tuple.Create("Install.DriveSelector_Prefers_NonC_Ntfs", (Action)UiLeakAndDataSafetyTests.DriveSelector_Prefers_NonC_Ntfs),
@@ -169,6 +171,7 @@ namespace LiveTool.Tests
                     Tuple.Create("Install.ReplaceZeroDowntime_Locked_DifferentSha256", (Action)(() => UiLeakAndDataSafetyTests.Installer_ReplaceZeroDowntime_Locked_DifferentSha256(ctx))),
                     Tuple.Create("Install.DetectLegacyV1_And_ExtractCommand", (Action)(() => UiLeakAndDataSafetyTests.DetectLegacyV1_And_ExtractCommand(ctx))),
                     Tuple.Create("Install.SetupExe_Silent_Fresh_And_Upgrade_EndToEnd", (Action)(() => UiLeakAndDataSafetyTests.SetupExe_Silent_Fresh_And_Upgrade_EndToEnd(ctx))),
+                    Tuple.Create("Install.Upgrade_ZeroDowntime_CleansLegacy_And_Preserves_Running_Stream", (Action)(() => UiLeakAndDataSafetyTests.Upgrade_ZeroDowntime_CleansLegacy_And_Preserves_Running_Stream(ctx))),
                     Tuple.Create("Watchdog.TaskXml_ServicePath_Consistency", (Action)(() => UiLeakAndDataSafetyTests.Watchdog_TaskXml_ServicePath(ctx))),
                     Tuple.Create("Watchdog.WakeEvent_And_ForceStop_File", (Action)(() => UiLeakAndDataSafetyTests.Watchdog_WakeEvent_And_ForceStop_File(ctx))),
                     Tuple.Create("Watchdog.IsEngineRunning_CrossSessionPidFallback", (Action)(() => UiLeakAndDataSafetyTests.IsEngineRunning_CrossSessionPidFallback(ctx)))

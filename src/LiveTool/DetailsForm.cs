@@ -34,6 +34,7 @@ namespace LiveTool.Manager
             Size = new Size(860, 560);
             MinimumSize = new Size(720, 420);
             ShowIcon = false;
+            ShowInTaskbar = false;
 
             var navHost = new Panel { Dock = DockStyle.Left, Width = 176, BackColor = Theme.Window };
             navHost.Paint += (s, e) => { using (var p = new Pen(Theme.CardBorder)) e.Graphics.DrawLine(p, navHost.Width - 1, 0, navHost.Width - 1, navHost.Height); };

@@ -20,5 +20,6 @@
     <Compile Include="..\Core\RotatingLog.cs" Link="Core\RotatingLog.cs" />
     <Compile Include="..\Core\Native.cs" Link="Core\Native.cs" />
     <Compile Include="..\Core\ProcessUtil.cs" Link="Core\ProcessUtil.cs" />
+    <Compile Include="..\Core\FpsResolver.cs" Link="Core\FpsResolver.cs" />
   </ItemGroup>
 </Project>

@@ -1100,5 +1100,194 @@ namespace LiveTool.Tests
             using (var uf = new UninstallForm(sum))
                 checkOffscreen(uf, () => AuditFormButtons(uf, "UninstallForm"));
         }
+
+        public static void Taskbar_Separation_NoTrayHide_And_AutoOpen_Active_Streams(TestContext ctx)
+        {
+            var isoApp = Path.Combine(ctx.Root, "taskbar_sep_app");
+            var isoData = Path.Combine(ctx.Root, "taskbar_sep_data");
+            Directory.CreateDirectory(isoApp);
+            Directory.CreateDirectory(RootPaths.StreamsDirOf(isoData));
+            Directory.CreateDirectory(RootPaths.LogsDirOf(isoData));
+            var rs = RootSettings.Load(isoData);
+            rs.ShortcutAsked = true;
+            rs.Save(isoData);
+
+            var spStop = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "StopStream"), isoApp);
+            spStop.EnsureDirs();
+            var cfgStop = new StreamConfig { Name = "StopStream", RunMode = RunModes.Stopped, Server = "demo" };
+            cfgStop.Save(spStop);
+
+            var spRun = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "RunStream"), isoApp);
+            spRun.EnsureDirs();
+            var cfgRun = new StreamConfig { Name = "RunStream", RunMode = RunModes.Running, Server = "demo" };
+            cfgRun.Save(spRun);
+
+            // 1. Pop-up riêng AppID, không bao giờ ẩn khỏi Taskbar khi Minimize, và DetailsForm không hiện thêm icon Taskbar.
+            using (var pf = new StreamPopupForm(spStop, cfgStop, -1, null))
+            {
+                Assert.True(pf.ShowInTaskbar, "StreamPopupForm must show in Taskbar");
+                pf.Show();
+                Application.DoEvents();
+                Assert.Equal(TaskbarHelper.StreamGroupAppId(isoData), TaskbarHelper.GetWindowAppId(pf.Handle),
+                    "StreamPopupForm must have dedicated Taskbar AppUserModelID");
+
+                pf.WindowState = FormWindowState.Minimized;
+                Application.DoEvents();
+                Assert.True(pf.Visible, "Minimized StreamPopupForm must stay visible for Taskbar");
+                Assert.True(pf.ShowInTaskbar, "Minimized StreamPopupForm must remain in Taskbar (never hide to tray)");
+
+                var winFile = Path.Combine(spStop.StateDir, "window.txt");
+                Assert.True(File.Exists(winFile), "window.txt must be saved on minimize");
+                Assert.Contains(File.ReadAllText(winFile), ",min");
+
+                pf.RestoreWindow();
+                Application.DoEvents();
+                Assert.Equal(FormWindowState.Normal, pf.WindowState);
+                Assert.True(pf.Visible && pf.ShowInTaskbar);
+                Assert.False(File.ReadAllText(winFile).Contains(",min"), "window.txt must drop ,min when restored");
+
+                pf.OpenDetails(0);
+                Application.DoEvents();
+                var det = Application.OpenForms.OfType<DetailsForm>().FirstOrDefault();
+                Assert.NotNull(det, "DetailsForm must open");
+                Assert.False(det.ShowInTaskbar, "Owned DetailsForm must not duplicate Taskbar button");
+                det.Close();
+                Application.DoEvents();
+            }
+
+            // 2. MainForm có nhóm Taskbar tách biệt, tự mở pop-up cho luồng Running (không mở luồng Stopped),
+            //    và LiveToolAppContext chỉ thoát khi CloseSilently() / ExitRequested.
+            using (var appCtx = new LiveToolAppContext(isoApp, isoData))
+            {
+                bool contextExited = false;
+                appCtx.ThreadExit += (s, e) => contextExited = true;
+                var mf = appCtx.MainFormWindow;
+                Application.DoEvents();
+
+                for (int i = 0; i < 60 && mf.OpenPopupCount == 0; i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(50);
+                }
+
+                Assert.Equal(1, mf.OpenPopupCount, "MainForm must auto-open popup only for active stream");
+                Assert.True(TaskbarHelper.GetWindowAppId(mf.Handle) != TaskbarHelper.StreamGroupAppId(isoData),
+                    "MainForm AppID must stay distinct from StreamGroupAppId");
+
+                var pfRun = mf.OpenPopup(spRun);
+                Assert.NotNull(pfRun);
+                Application.DoEvents();
+                Assert.True(pfRun.ShowInTaskbar && pfRun.Visible);
+
+                mf.Close();
+                Application.DoEvents();
+                Assert.False(mf.IsDisposed, "Closing MainForm with active popups must hide rather than dispose MainForm");
+                Assert.False(mf.Visible, "MainForm must hide from screen and Taskbar");
+                Assert.False(contextExited, "LiveToolAppContext must stay alive while popups remain open");
+                Assert.True(!pfRun.IsDisposed && pfRun.Visible && pfRun.ShowInTaskbar,
+                    "Closing MainForm must keep stream popup open on Taskbar");
+
+                cfgRun.RunMode = RunModes.Stopped;
+                cfgRun.Save(spRun);
+                mf.CloseSilently();
+                Application.DoEvents();
+                Assert.True(mf.IsDisposed && pfRun.IsDisposed && contextExited,
+                    "CloseSilently must exit LiveToolAppContext cleanly");
+            }
+        }
+
+        public static void Upgrade_ZeroDowntime_CleansLegacy_And_Preserves_Running_Stream(TestContext ctx)
+        {
+            var setupExe = Path.Combine(ctx.RepoRoot, "src", "Setup", "bin", "Release", "YoutubeLiveTool-Setup.exe");
+            Assert.True(File.Exists(setupExe), "Missing built Setup exe at " + setupExe);
+
+            var isoApp = Path.Combine(ctx.Root, "upg_clean_app");
+            var isoData = Path.Combine(ctx.Root, "upg_clean_data");
+            RunSetupSilent(setupExe, ctx.Root,
+                "--silent --no-launch --no-shortcuts --no-register --app " + ProcessUtil.Quote(isoApp) + " --data " + ProcessUtil.Quote(isoData));
+
+            // Giả lập phiên bản cũ trước khi nâng cấp.
+            var ic = InstallConfig.Load(isoApp);
+            ic.Version = "2.0.1";
+            ic.Save(isoApp);
+
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "LiveUpgrade"), isoApp);
+            sp.EnsureDirs();
+            var srcVid = Path.Combine(ctx.Root, "media_probe", "valid.mp4");
+            File.Copy(srcVid, sp.VideoPath("vid1.mp4"), true);
+
+            var cfg = new StreamConfig { Name = "LiveUpgrade", RunMode = RunModes.Running, Server = "demo" };
+            cfg.SetStreamKey("TEST-KEY-UPG-203");
+            cfg.Videos.Add(new VideoItem { File = "vid1.mp4", DurationSec = 2.0, Ok = true });
+            cfg.Save(sp);
+
+            // Gieo tệp dư thừa của các bản cũ trong AppDir, DataDir\_bin và thư mục luồng.
+            File.WriteAllText(Path.Combine(isoApp, "ffprobe.exe"), "old");
+            File.WriteAllText(Path.Combine(isoApp, "LiveView.exe"), "old");
+            File.WriteAllText(Path.Combine(isoApp, "LiveTool.exe"), "old");
+            File.WriteAllText(Path.Combine(isoApp, "LiveEngine.exe.old-999"), "old");
+            File.WriteAllText(Path.Combine(isoApp, "YoutubeLiveTool.exe.install-111.tmp"), "tmp");
+            File.WriteAllText(Path.Combine(isoApp, "LiveEngine.pdb"), "pdb");
+
+            var binDir = RootPaths.BinDirOf(isoData);
+            Directory.CreateDirectory(binDir);
+            File.WriteAllText(Path.Combine(binDir, "ffprobe.exe"), "old");
+            File.WriteAllText(Path.Combine(binDir, "LiveView.exe"), "old");
+            File.WriteAllText(Path.Combine(binDir, "ffmpeg.exe"), "old");
+            File.WriteAllText(Path.Combine(binDir, "LiveEngine.exe"), "old");
+
+            File.WriteAllText(Path.Combine(sp.Dir, "ffprobe.exe"), "old");
+            File.WriteAllText(Path.Combine(sp.Dir, "LiveView.exe"), "old");
+
+            try
+            {
+                string err;
+                Assert.True(ProcessUtil.StartEngine(sp, out err), err);
+                int origEnginePid = 0, origFfmpegPid = 0;
+                for (int i = 0; i < 24; i++)
+                {
+                    Thread.Sleep(500);
+                    var st = JsonFile.Read(sp.StatusFile, StreamStatus.FromDict);
+                    if (st != null && st.State == StreamStates.Live && st.EnginePid > 0 && st.FfmpegPid > 0)
+                    {
+                        origEnginePid = st.EnginePid;
+                        origFfmpegPid = st.FfmpegPid;
+                        break;
+                    }
+                }
+                Assert.True(origEnginePid > 0 && origFfmpegPid > 0, "Stream must reach Live with valid PIDs before upgrade");
+
+                RunSetupSilent(setupExe, ctx.Root,
+                    "--silent --no-launch --no-shortcuts --no-register --app " + ProcessUtil.Quote(isoApp));
+
+                // 1. LiveEngine và ffmpeg đang phát giữ nguyên PID, không hề bị ngắt.
+                using (var ep = Process.GetProcessById(origEnginePid)) Assert.False(ep.HasExited, "LiveEngine must not exit during upgrade");
+                using (var fp = Process.GetProcessById(origFfmpegPid)) Assert.False(fp.HasExited, "ffmpeg must not exit during upgrade");
+                Thread.Sleep(1000);
+                var afterSt = JsonFile.Read(sp.StatusFile, StreamStatus.FromDict);
+                Assert.NotNull(afterSt);
+                Assert.Equal(origEnginePid, afterSt.EnginePid, "EnginePid must stay identical after zero-downtime upgrade");
+                Assert.Equal(origFfmpegPid, afterSt.FfmpegPid, "FfmpegPid must stay identical after zero-downtime upgrade");
+
+                // 2. Toàn bộ tệp cũ không bị khoá được dọn sạch.
+                foreach (var old in new[] { "ffprobe.exe", "LiveView.exe", "LiveTool.exe", "LiveEngine.exe.old-999", "YoutubeLiveTool.exe.install-111.tmp", "LiveEngine.pdb" })
+                    Assert.False(File.Exists(Path.Combine(isoApp, old)), "Legacy file still in appDir: " + old);
+                Assert.False(Directory.Exists(binDir), "Empty legacy _bin folder must be removed");
+                Assert.False(File.Exists(Path.Combine(sp.Dir, "ffprobe.exe")));
+                Assert.False(File.Exists(Path.Combine(sp.Dir, "LiveView.exe")));
+
+                // 3. Dữ liệu và phiên bản mới cập nhật đúng.
+                Assert.True(File.Exists(sp.VideoPath("vid1.mp4")));
+                var upgraded = InstallConfig.Load(isoApp);
+                Assert.NotNull(upgraded);
+                Assert.Equal(InstallerEngine.CurrentVersion, upgraded.Version);
+            }
+            finally
+            {
+                cfg.RunMode = RunModes.Stopped;
+                cfg.Save(sp);
+                for (int i = 0; i < 30 && ProcessUtil.IsEngineRunning(sp); i++) Thread.Sleep(250);
+            }
+        }
     }
 }
