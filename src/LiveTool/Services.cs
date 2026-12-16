@@ -58,6 +58,65 @@ namespace LiveTool.Manager
                 EngineAlive = alive
             };
         }
+
+        public sealed class StreamConfigHeader
+        {
+            public string Dir;
+            public string FolderName;
+            public StreamConfig Config;
+        }
+
+        /// <summary>Quét nhẹ danh sách config.json trong DataDir (không đọc status.json, không kiểm tra Mutex/PID, không gọi FpsResolver/ffmpeg).</summary>
+        public static List<StreamConfigHeader> ScanConfigs(string dataDir)
+        {
+            var list = new List<StreamConfigHeader>();
+            if (string.IsNullOrWhiteSpace(dataDir)) return list;
+            var dir = RootPaths.StreamsDirOf(dataDir);
+            if (!Directory.Exists(dir)) return list;
+            string[] dirs;
+            try { dirs = Directory.GetDirectories(dir); }
+            catch { return list; }
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+            foreach (var d in dirs)
+            {
+                var folderName = Path.GetFileName(d);
+                if (string.IsNullOrEmpty(folderName) ||
+                    folderName.StartsWith(".", StringComparison.Ordinal) ||
+                    folderName.StartsWith(StreamProvisioner.StagingPrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var p = new StreamPaths(d);
+                list.Add(new StreamConfigHeader
+                {
+                    Dir = p.Dir,
+                    FolderName = p.Name,
+                    Config = StreamConfig.Load(p)
+                });
+            }
+            return list;
+        }
+
+        /// <summary>Tìm luồng khác trong DataDir đang dùng trùng Stream Key (chỉ đọc config.json nhẹ, không lộ raw key).</summary>
+        public static string FindDuplicateKeyStream(string appDir, string dataDir, string plainKey, string excludeStreamDir = null)
+        {
+            var trimmed = (plainKey ?? "").Trim();
+            if (trimmed.Length == 0 || string.IsNullOrWhiteSpace(dataDir)) return null;
+            string exclFull = "";
+            if (!string.IsNullOrWhiteSpace(excludeStreamDir))
+            {
+                try { exclFull = Path.GetFullPath(excludeStreamDir.TrimEnd('\\', '/')); } catch { exclFull = excludeStreamDir; }
+            }
+
+            foreach (var item in ScanConfigs(dataDir))
+            {
+                if (item == null || item.Config == null) continue;
+                if (!string.IsNullOrEmpty(exclFull) && string.Equals(item.Dir, exclFull, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var otherKey = item.Config.GetStreamKey();
+                if (!string.IsNullOrEmpty(otherKey) && string.Equals(otherKey.Trim(), trimmed, StringComparison.Ordinal))
+                    return !string.IsNullOrEmpty(item.Config.Name) ? item.Config.Name : item.FolderName;
+            }
+            return null;
+        }
     }
 
     public static class StreamProvisioner
@@ -86,7 +145,61 @@ namespace LiveTool.Manager
                 return "Đường dẫn luồng quá dài cho Windows 7 (vượt ngưỡng an toàn 255 ký tự). Hãy rút ngắn tên luồng.";
 
             if (Directory.Exists(targetDir)) return "Đã có luồng tên \"" + name + "\".";
+            foreach (var item in StreamRepository.ScanConfigs(dataDir))
+            {
+                if (item == null) continue;
+                var existingName = item.Config != null && !string.IsNullOrEmpty(item.Config.Name)
+                    ? item.Config.Name.Trim()
+                    : item.FolderName;
+                if (string.Equals(existingName, name, StringComparison.OrdinalIgnoreCase))
+                    return "Đã có luồng tên \"" + existingName + "\".";
+            }
             return null;
+        }
+
+        /// <summary>Kiểm tra tên hiển thị khi đổi tên (chỉ đọc config.json nhẹ, không đụng tên thư mục đang phát).</summary>
+        public static string ValidateDisplayName(string appDir, string dataDir, string currentStreamDir, string newName)
+        {
+            var name = (newName ?? "").Trim();
+            if (name.Length == 0) return "Hãy nhập tên luồng.";
+            if (name.Length > 60) return "Tên luồng tối đa 60 ký tự.";
+            foreach (char ch in name)
+            {
+                if (char.IsControl(ch)) return "Tên luồng không được chứa ký tự điều khiển.";
+            }
+
+            string curFull = "";
+            if (!string.IsNullOrWhiteSpace(currentStreamDir))
+            {
+                try { curFull = Path.GetFullPath(currentStreamDir.TrimEnd('\\', '/')); } catch { curFull = currentStreamDir; }
+            }
+
+            foreach (var item in StreamRepository.ScanConfigs(dataDir))
+            {
+                if (item == null) continue;
+                if (!string.IsNullOrEmpty(curFull) && string.Equals(item.Dir, curFull, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var existingName = item.Config != null && !string.IsNullOrEmpty(item.Config.Name)
+                    ? item.Config.Name.Trim()
+                    : item.FolderName;
+                if (string.Equals(existingName, name, StringComparison.OrdinalIgnoreCase))
+                    return "Đã có luồng tên \"" + existingName + "\".";
+            }
+            return null;
+        }
+
+        /// <summary>Chỉ cập nhật StreamConfig.Name bằng đọc tươi + ghi atomic, không đổi tên thư mục đang chạy.</summary>
+        public static bool RenameStreamDisplayName(StreamPaths p, string newName, out string error)
+        {
+            error = null;
+            if (p == null) { error = "Không tìm thấy thông tin luồng."; return false; }
+            error = ValidateDisplayName(p.AppDir, p.DataDir, p.Dir, newName);
+            if (error != null) return false;
+            var fresh = StreamConfig.Load(p);
+            if (fresh == null) { error = "Không đọc được config.json của luồng."; return false; }
+            fresh.Name = newName.Trim();
+            fresh.Save(p);
+            return true;
         }
 
         public static List<string> MissingBinaries(string appDir)

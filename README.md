@@ -1,21 +1,23 @@
-# Youtube Live Tool 2.0.3
+# Youtube Live Tool 2.0.4
 
 Công cụ phát livestream YouTube 24/7 cho Windows (Windows 7 SP1 trở lên / Server 2012 R2+): kiến trúc **Hybrid** siêu nhẹ để treo ổn định **tới 30 luồng đồng thời** hàng tháng, hàng năm mà không rò rỉ tài nguyên.
 
-**Phiên bản:** 2.0.3 · **Hệ điều hành:** Windows 7 SP1 trở lên (.NET Framework 4.8)
+**Phiên bản:** 2.0.4 · **Hệ điều hành:** Windows 7 SP1 trở lên (.NET Framework 4.8)
 
-## Kiến trúc & Điểm mới v2.0.3
+## Kiến trúc & Điểm mới v2.0.4
 - **Tầng phát cô lập 100% & chạy dài hạn không rò rỉ (`Zero Leak`, `Zero SPOF`):**
   - Mỗi luồng chạy 1 tiến trình `LiveEngine.exe` (`x86` siêu nhẹ, ~11–12 MB Private RAM) + 1 `ffmpeg.exe` + 1 `KillOnCloseJob`.
   - Đóng/thu hồi tường minh `StandardInput`/`StandardOutput`/`StandardError` và luồng đọc ống dẫn sau mỗi lần restart FFmpeg (0 rò rỉ handle/RAM qua hàng nghìn lần kết nối lại).
   - Chủ động làm mới phiên FFmpeg định kỳ mỗi **14 ngày** để phòng ngừa tràn mốc thời gian FLV 32-bit ở ngày thứ 24.85, và ghi `status.json` dạng buffered (không tạo bão `FlushFileBuffers` lên đĩa VPS).
-  - Tự động luân phiên sang YouTube Backup Ingest (`b.rtmp.youtube.com/live2?backup=1` / `b.rtmps.youtube.com/live2?backup=1`) sau 3 lần lỗi liên tiếp khi dùng máy chủ mặc định YouTube.
+  - Tự động luân phiên sang YouTube Backup Ingest (`b.rtmp.youtube.com/live2?backup=1` / `b.rtmps.youtube.com/live2?backup=1`) sau 3 lần lỗi liên tiếp khi dùng máy chủ mặc định YouTube và hiển thị trạng thái `?backup=1` rõ ràng trên giao diện.
 - **Chất lượng & tương thích YouTube Live tối ưu:**
   - Bộ lệnh FFmpeg 24/7 dùng `-fflags +genpts`, `-avoid_negative_ts make_zero`, `-map 0:V:0 -map 0:a:0?`, `-rtmp_live live`, `-rw_timeout 15000000`, giám sát ngưỡng RAM > 500 MB.
-  - Mặc định kiểm tra chuẩn YouTube Live (`MaxKeyframeSec = 4`, cảnh báo thiếu audio, VFR, 10-bit, âm thanh > 2 kênh / sai sample rate, phát hiện cờ xoay `rotate=90/270` của video điện thoại).
-  - Công cụ **Chuẩn hoá** căn chỉnh đồng bộ hình–tiếng bằng `aresample=44100:async=1:first_pts=0,apad -shortest`, ép CFR + `nal-hrd=cbr` + `-bf 2` + `bt709` (HD+) và tự xoay/đảo chiều khung hình theo cờ xoay gốc để playlist chạy `-c copy` mượt, 0 cảnh báo `Non-monotonic DTS`.
+  - Mặc định kiểm tra chuẩn YouTube Live (`MaxKeyframeSec = 4`, thiếu audio, VFR, 10-bit, dải màu full-range `yuvj420p` / HDR `bt2020`, `FPS > 60`, kích thước lẻ / `> 4K`, bitrate vượt ngưỡng upload VPS, lệch `tbn`/profile, âm thanh > 2 kênh / sai sample rate, cờ xoay `rotate=90/270`).
+  - Công cụ **Chuẩn hoá** hỗ trợ FPS phân số chuẩn (`24000/1001`, `30000/1001`, `60000/1001`), giữ đồng bộ `48 kHz` / `44.1 kHz` AAC **192k** Stereo với `aresample=...:async=1:first_pts=0,apad -shortest`, chuyển ma trận màu `lanczos:out_color_matrix=bt709:out_range=tv`, ép `-video_track_timescale 90000`, `open-gop=0` + `-force_key_frames "expr:gte(t,n_forced*2)"`, tự chuẩn hoá cả video đầu khi cần để toàn playlist khớp 100% chữ ký.
   - Bảo vệ độ dài đường dẫn an toàn `<= 235` ký tự ngay khi nhập video (`VideoImporter`) để tương thích `MAX_PATH` trên Windows 7 SP1.
-- **Tầng giao diện hợp nhất & tách bạch Taskbar (`MainForm` vs Pop-up Luồng):** `YoutubeLiveTool.exe` quản lý Màn chính và tối đa 30 cửa sổ pop-up siêu gọn (`248×134`, tên luồng + trạng thái màu ở hàng đầu, lưới thông số 2×2 và 3 nút thao tác) trong cùng 1 tiến trình (~47 MB tổng khi mở đủ 30 pop-up), có nút **Mở tất cả pop-up** và **Xếp lưới pop-up**, tự khóa toàn bộ thao tác chỉnh sửa trong cửa sổ Chi tiết (Video / Lịch phát / Stream key) khi luồng đang hoạt động.
+- **Tầng giao diện hợp nhất, Đổi tên khi đang phát & Gợi ý YouTube Studio động:** `YoutubeLiveTool.exe` quản lý Màn chính và tối đa 30 cửa sổ pop-up siêu gọn (`248×134`, lưới thông số 2×2 tự đổi đơn vị `Mbps` khi `>= 10000 kbps`) trong cùng 1 tiến trình (~47 MB tổng khi mở đủ 30 pop-up), có **Mở tất cả pop-up**, **Xếp lưới pop-up**, gợi ý **Cài đặt YouTube Studio** cập nhật trực tiếp theo 4 chế độ lịch, cảnh báo trùng Stream Key giữa các luồng và kiểm tra giải mã DPAPI thực tế cho Google Drive.
+  - Hỗ trợ **đổi tên hiển thị của luồng ngay khi đang phát (0 ms gián đoạn)** (từ cửa sổ Chi tiết, System Menu pop-up, hoặc chuột phải dòng ở Màn chính) mà giữ nguyên thư mục luồng và tiến trình đang live.
+  - Tự khóa chỉnh sửa Video / Lịch phát / Stream key khi luồng đang chạy và chặn tạo/lưu lịch có giờ bắt đầu nằm trong quá khứ (`ValidateForEdit`).
   - Pop-up các luồng dùng nhóm Taskbar (`AppUserModelID`) tách biệt hoàn toàn khỏi Màn chính: mọi luồng đang hoạt động đều luôn tự mở pop-up hiện rõ trên Taskbar (có thể thu nhỏ xuống Taskbar vẫn hiện tên + chấm màu trạng thái, tuyệt đối không ẩn mất), chỉ đóng hẳn khi dừng luồng; menu hệ thống pop-up có mục **Mở màn chính**.
   - Bấm **X** ở Màn chính khi có pop-up luồng đang mở chỉ ẩn Màn chính khỏi màn hình lẫn Taskbar để chạy ngầm, giữ nguyên toàn bộ pop-up luồng trên Taskbar; mở lại Màn chính bằng shortcut ứng dụng hoặc menu **Mở màn chính** của pop-up.
   - Tính & bù **FPS** chuẩn xác dùng chung (`FpsResolver` + đo nhịp khung hình thực tế trong `FfmpegRunner`) cho cả các luồng đang chạy dở từ engine phiên bản cũ ngay sau khi cập nhật mà không cần khởi động lại luồng.
@@ -43,7 +45,7 @@ Kết quả nằm trong `dist\YoutubeLiveTool-Setup.exe`.
 
 | Thư mục | Nội dung |
 |---|---|
-| `src/Core` | Mã dùng chung (`VnClock`, `MiniJson`, `JsonFile`, `Media`, `Secret`, `AclUtil`, `Schedule`, `Models`, `RotatingLog`, `ProcessUtil`, `InstallConfig`, `GoogleDrive`) |
+| `src/Core` | Mã dùng chung (`VnClock`, `MiniJson`, `JsonFile`, `Media`, `FpsResolver`, `Secret`, `AclUtil`, `Schedule`, `Models`, `RotatingLog`, `ProcessUtil`, `InstallConfig`, `GoogleDrive`) |
 | `src/LiveEngine` | Engine x86 chạy ẩn, giám sát `ffmpeg.exe` của một luồng |
 | `src/LiveWatchdog` | Watchdog & Windows Service x86 (~70 KB) |
 | `src/LiveTool` | Giao diện hợp nhất (Màn chính + 30 pop-up nhỏ + Chi tiết + Cài đặt chung) |

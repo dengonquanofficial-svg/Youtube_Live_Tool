@@ -71,7 +71,9 @@ namespace LiveTool.Manager
                 _server.SetBounds(0, 0, boxW, serverBox.ClientSize.Height);
                 def.SetBounds(serverBox.ClientSize.Width - btnW, 0, btnW, serverBox.ClientSize.Height);
             };
-            out1.Add(new SettingRow("Máy chủ RTMP", "Mặc định: rtmp://a.rtmp.youtube.com/live2. Nhập \"demo\" để phát thử không gửi đi đâu.", serverBox, 310));
+            const string serverHint = "Giữ mặc định rtmp://a.rtmp.youtube.com/live2 (hoặc rtmps://a.rtmps.youtube.com/live2) để LiveEngine tự chuyển sang máy chủ dự phòng ?backup=1 khi lỗi 3 lần liên tiếp. Nhập \"demo\" để phát thử không gửi đi đâu.";
+            UiKit.Hint(_server, serverHint);
+            out1.Add(new SettingRow("Máy chủ RTMP", serverHint, serverBox, 310));
             _stall = Num(10, 300, s0.StallTimeoutSec);
             out1.Add(new SettingRow("Phát hiện treo sau (giây)", "Không có dữ liệu mới quá thời gian này thì khởi động lại ffmpeg. Khuyến nghị 30.", _stall, 90));
             _backoff = Num(5, 600, s0.BackoffMaxSec);
@@ -356,11 +358,26 @@ namespace LiveTool.Manager
             FluentDialog.Info(this, "Đã dọn log", "Đã dọn " + n + " thư mục log theo giới hạn hiện tại.");
         }
 
+        internal string DriveStateText { get { return _driveState.Text; } }
+
         void UpdateDriveState()
         {
             var s = RootSettings.Load(_dataDir);
-            _driveState.Text = s.GoogleConnected ? "✓ Đã kết nối " + s.GoogleConnectedAt : "Chưa kết nối";
-            _driveState.ForeColor = s.GoogleConnected ? Theme.Green : Theme.SubText;
+            if (s.GoogleConnected)
+            {
+                _driveState.Text = "✓ Đã kết nối " + s.GoogleConnectedAt;
+                _driveState.ForeColor = Theme.Green;
+            }
+            else if (s.GoogleTokenCorrupted)
+            {
+                _driveState.Text = "Không giải mã được (hãy kết nối lại)";
+                _driveState.ForeColor = Theme.Danger;
+            }
+            else
+            {
+                _driveState.Text = "Chưa kết nối";
+                _driveState.ForeColor = Theme.SubText;
+            }
         }
 
         void Connect()

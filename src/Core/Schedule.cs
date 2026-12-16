@@ -122,15 +122,38 @@ namespace LiveTool.Core
 
         public List<string> Validate(DateTimeOffset now)
         {
+            return Validate(now, false);
+        }
+
+        /// <summary>Kiểm tra khi tạo mới hoặc chỉnh sửa lịch: bắt buộc giờ bắt đầu ở tương lai nếu chọn Lên lịch.</summary>
+        public List<string> ValidateForEdit(DateTimeOffset now)
+        {
+            return Validate(now, true);
+        }
+
+        public List<string> Validate(DateTimeOffset now, bool requireFutureStart)
+        {
             var errors = new List<string>();
             DateTimeOffset s = default(DateTimeOffset), e;
-            if (IsScheduled && !TryParseDate(OnceStart, out s))
-                errors.Add("Thời điểm bắt đầu chưa hợp lệ.");
+            bool hasValidStart = false;
+            if (IsScheduled)
+            {
+                if (!TryParseDate(OnceStart, out s))
+                {
+                    errors.Add("Thời điểm bắt đầu chưa hợp lệ.");
+                }
+                else
+                {
+                    hasValidStart = true;
+                    if (requireFutureStart && s <= now)
+                        errors.Add("Thời điểm bắt đầu đã qua (" + FormatWhen(s, now) + "). Hãy chọn thời điểm trong tương lai hoặc chọn Chạy ngay.");
+                }
+            }
             if (!string.IsNullOrWhiteSpace(OnceEnd))
             {
                 if (!TryParseDate(OnceEnd, out e)) errors.Add("Thời điểm dừng chưa hợp lệ.");
                 else if (e <= now) errors.Add("Thời điểm dừng đã qua (" + FormatWhen(e, now) + ").");
-                else if (IsScheduled && errors.Count == 0 && e <= s) errors.Add("Thời điểm dừng phải sau thời điểm bắt đầu.");
+                else if (IsScheduled && hasValidStart && e <= s) errors.Add("Thời điểm dừng phải sau thời điểm bắt đầu.");
             }
             return errors;
         }

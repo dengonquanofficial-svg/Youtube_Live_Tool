@@ -89,7 +89,7 @@ namespace LiveTool.Ui
             UiKit.Hint(_down, "Đưa video xuống dưới.");
             UiKit.Hint(_remove, "Bỏ video khỏi luồng.");
             UiKit.Hint(_recheck, "Đọc lại thông số mọi video bằng ffmpeg.");
-            UiKit.Hint(_normalize, "Chuyển mã một lần các video chưa đạt (H.264, keyframe 2 giây, AAC, cùng độ phân giải với video đầu). Sau đó luồng chỉ copy, CPU rất thấp.");
+            UiKit.Hint(_normalize, "Chuyển mã một lần các video chưa đạt (H.264 High, keyframe 2 giây, bt709/tv, timescale 90k, AAC 192k cùng thông số). Sau đó luồng chỉ copy, CPU rất thấp.");
             _up.Click += (s, e) => MoveSelected(-1);
             _down.Click += (s, e) => MoveSelected(1);
             _remove.Click += (s, e) => RemoveSelected();
@@ -343,22 +343,28 @@ namespace LiveTool.Ui
                 FluentDialog.Info(FindForm(), "Luồng đang chạy", "Hãy dừng luồng trước khi chuẩn hoá video để tránh xung đột file đang phát.");
                 return;
             }
-            var targets = _cfg.Videos.Where(v => !string.IsNullOrEmpty(v.Info) && !v.Ok).ToList();
+            int w, h, sampleRate;
+            double fps;
+            List<VideoItem> targets;
+            var prevCursor = Cursor;
+            Cursor = Cursors.WaitCursor;
+            try
+            {
+                targets = Normalizer.SelectPlaylistTargets(
+                    _cfg.Videos,
+                    v => MediaProbe.Probe(_paths.FfmpegExe, _paths.VideoPath(v.File), null),
+                    out w, out h, out fps, out sampleRate);
+            }
+            finally
+            {
+                Cursor = prevCursor;
+            }
             if (targets.Count == 0) return;
+
             if (!FluentDialog.Confirm(FindForm(), "Chuẩn hoá " + targets.Count + " video?",
-                "Chuyển mã một lần (ưu tiên thấp), có thể mất vài phút mỗi video.",
+                "Chuyển mã một lần (ưu tiên thấp, H.264 High + AAC " + (sampleRate / 1000.0).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " kHz 192k), có thể mất vài phút mỗi video.",
                 null,
                 "Chuẩn hoá", false)) return;
-
-            int w = 1920, h = 1080; double fps = 30;
-            var first = _cfg.Videos.Count > 0 ? MediaProbe.Probe(_paths.FfmpegExe, _paths.VideoPath(_cfg.Videos[0].File), null) : null;
-            if (first != null && first.Readable && first.Width > 0 && first.Height > 0)
-            {
-                bool swap = first.RotationDegrees == 90 || first.RotationDegrees == 270;
-                w = swap ? first.Height : first.Width;
-                h = swap ? first.Width : first.Height;
-                fps = first.Fps > 0 ? first.Fps : 30;
-            }
 
             var errors = new List<string>();
             bool cancelled = false;
@@ -376,7 +382,7 @@ namespace LiveTool.Ui
                         var label = "(" + (i + 1) + "/" + targets.Count + ") " + v.File;
                         dlg.Report(label, 0);
                         string e1;
-                        var outPath = Normalizer.Run(_paths.FfmpegExe, _paths.VideoPath(v.File), w, h, fps, pct => dlg.Report(label + " · " + pct + "%", pct), ct, out e1);
+                        var outPath = Normalizer.Run(_paths.FfmpegExe, _paths.VideoPath(v.File), w, h, fps, sampleRate, pct => dlg.Report(label + " · " + pct + "%", pct), ct, out e1);
                         if (outPath == null) { if (!ct.IsCancellationRequested) errors.Add(v.File + ": " + e1); continue; }
                         v.File = Path.GetFileName(outPath);
                         var r = MediaProbe.Probe(_paths.FfmpegExe, outPath, null);

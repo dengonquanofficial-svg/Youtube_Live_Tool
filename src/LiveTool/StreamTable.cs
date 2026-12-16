@@ -30,7 +30,13 @@ namespace LiveTool.Manager
     {
         readonly Dictionary<string, StreamRow> _rows = new Dictionary<string, StreamRow>(StringComparer.OrdinalIgnoreCase);
         readonly List<StreamRow> _order = new List<StreamRow>();
+        readonly ContextMenuStrip _rowMenu;
+        readonly ToolStripMenuItem _miOpen, _miDetails, _miRename;
+        StreamEntry _menuEntry;
+
         public event Action<StreamEntry> OpenClicked;
+        public event Action<StreamEntry> DetailsClicked;
+        public event Action<StreamEntry> RenameClicked;
         public event Action<StreamEntry> DeleteClicked;
         public string EmptyText = "Chưa có luồng nào. Bấm \"+ Thêm luồng\" để bắt đầu.";
 
@@ -39,6 +45,30 @@ namespace LiveTool.Manager
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Theme.Window;
             Height = 80;
+
+            _rowMenu = new ContextMenuStrip { Renderer = new FlatMenuRenderer(), ShowImageMargin = false, Font = Theme.Body };
+            _miOpen = new ToolStripMenuItem("Mở pop-up", null, (s, e) => { var h = OpenClicked; if (h != null && _menuEntry != null) h(_menuEntry); });
+            _miDetails = new ToolStripMenuItem("Chi tiết", null, (s, e) => { var h = DetailsClicked; if (h != null && _menuEntry != null) h(_menuEntry); });
+            _miRename = new ToolStripMenuItem("Đổi tên luồng...", null, (s, e) => { var h = RenameClicked; if (h != null && _menuEntry != null) h(_menuEntry); });
+            _rowMenu.Items.AddRange(new ToolStripItem[] { _miOpen, _miDetails, new ToolStripSeparator(), _miRename });
+        }
+
+        internal string GetRowDisplayName(string streamDir)
+        {
+            StreamRow r;
+            return _rows.TryGetValue(streamDir, out r) ? r.DisplayNameText : "";
+        }
+
+        internal string GetRowTooltip(string streamDir)
+        {
+            StreamRow r;
+            return _rows.TryGetValue(streamDir, out r) ? UiKit.GetHint(r) : "";
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _rowMenu != null) _rowMenu.Dispose();
+            base.Dispose(disposing);
         }
 
         public void Update(List<StreamEntry> entries)
@@ -61,6 +91,15 @@ namespace LiveTool.Manager
                     row = new StreamRow();
                     row.OpenClicked += r => { var h = OpenClicked; if (h != null) h(r.Entry); };
                     row.DeleteClicked += r => { var h = DeleteClicked; if (h != null) h(r.Entry); };
+                    row.ContextMenuRequested += (r, pt) =>
+                    {
+                        _menuEntry = r.Entry;
+                        bool validCfg = r.Entry != null && r.Entry.Config != null;
+                        _miOpen.Enabled = validCfg;
+                        _miDetails.Enabled = validCfg;
+                        _miRename.Enabled = validCfg;
+                        _rowMenu.Show(r, pt);
+                    };
                     _rows[e.Paths.Dir] = row;
                     Controls.Add(row);
                     structureChanged = true;
@@ -142,6 +181,8 @@ namespace LiveTool.Manager
         readonly FluentButton _open, _delete;
         public event Action<StreamRow> OpenClicked;
         public event Action<StreamRow> DeleteClicked;
+        public event Action<StreamRow, Point> ContextMenuRequested;
+        internal string DisplayNameText { get { return _name; } }
         bool _hover;
         Color _dot = Theme.Gray, _stateColor = Theme.Text;
         string _name = "", _fps = "", _bitrate = "", _speed = "", _uptime = "", _state = "", _detail = "";
@@ -188,19 +229,24 @@ namespace LiveTool.Manager
                 if (live)
                 {
                     fps = st.Fps > 0 ? st.Fps.ToString("0", CultureInfo.InvariantCulture) : "–";
-                    bitrate = st.BitrateKbps > 0 ? st.BitrateKbps.ToString("0", CultureInfo.InvariantCulture) + " kbps" : "–";
+                    bitrate = ProcessUtil.FormatBitrate(st.BitrateKbps);
                     speed = st.Speed > 0 ? st.Speed.ToString("0.00", CultureInfo.InvariantCulture) + "x" : "–";
                     var since = StreamStatus.ParseIso(st.LiveSinceUtc);
                     uptime = since != null ? ProcessUtil.FormatUptime(DateTime.UtcNow - since.Value) : "–";
                 }
+                bool backupActive = st != null && e.EngineAlive && cfg.RunMode != RunModes.Stopped && st.UsingBackupServer;
                 if (info.State == StreamStates.Waiting && st != null) detail = st.ScheduleText;
                 else if ((info.State == StreamStates.Error || info.State == StreamStates.Reconnecting) && st != null) detail = st.LastError;
                 else if (live && cfg.Schedule.StopAt != null && st != null) detail = st.ScheduleText;
                 else if (info.State == StreamStates.Stopped) detail = cfg.Videos.Count + " video";
                 else detail = "";
+                bool backupFallbackDetail = backupActive && string.IsNullOrEmpty(detail);
+                if (backupFallbackDetail) detail = "Máy chủ dự phòng (?backup=1)";
                 openEnabled = true;
                 deleteEnabled = cfg.RunMode == RunModes.Stopped && !e.EngineAlive;
-                tip = name + "\n" + state + (string.IsNullOrEmpty(detail) ? "" : "\n" + detail) +
+                tip = name + "\n" + state +
+                      (string.IsNullOrEmpty(detail) || backupFallbackDetail ? "" : "\n" + detail) +
+                      (backupActive ? "\nĐang dùng máy chủ dự phòng YouTube (?backup=1)" : "") +
                       (live && !string.IsNullOrEmpty(st.CurrentFile) ? "\nĐang phát: " + st.CurrentFile : "") +
                       (deleteEnabled ? "" : "\nMuốn xoá: dừng luồng trong cửa sổ luồng trước.");
             }
@@ -227,6 +273,15 @@ namespace LiveTool.Manager
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Right)
+            {
+                var h = ContextMenuRequested;
+                if (h != null) h(this, e.Location);
+            }
+        }
 
         protected override void OnLayout(LayoutEventArgs levent)
         {

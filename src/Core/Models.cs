@@ -371,6 +371,7 @@ namespace LiveTool.Core
         public string RunMode { get; set; }
         public double Fps { get; set; }
         public long FfmpegStartTicks { get; set; }
+        public bool UsingBackupServer { get; set; }
 
         public StreamStatus()
         {
@@ -408,7 +409,8 @@ namespace LiveTool.Core
                 { "FfmpegPid", FfmpegPid },
                 { "RunMode", RunMode ?? RunModes.Stopped },
                 { "Fps", Fps },
-                { "FfmpegStartTicks", FfmpegStartTicks }
+                { "FfmpegStartTicks", FfmpegStartTicks },
+                { "UsingBackupServer", UsingBackupServer }
             };
         }
 
@@ -435,7 +437,8 @@ namespace LiveTool.Core
                 FfmpegPid = MiniJson.GetInt(d, "FfmpegPid", 0),
                 RunMode = MiniJson.GetStr(d, "RunMode", RunModes.Stopped),
                 Fps = MiniJson.GetDouble(d, "Fps", 0),
-                FfmpegStartTicks = MiniJson.GetLong(d, "FfmpegStartTicks", 0)
+                FfmpegStartTicks = MiniJson.GetLong(d, "FfmpegStartTicks", 0),
+                UsingBackupServer = MiniJson.GetBool(d, "UsingBackupServer", false)
             };
         }
 
@@ -613,6 +616,28 @@ namespace LiveTool.Core
 
         public void Save(string dataDir) { JsonFile.WriteDict(RootPaths.SettingsFileOf(dataDir), ToDict()); }
 
-        public bool GoogleConnected { get { return !string.IsNullOrEmpty(GoogleRefreshTokenProtected) && !string.IsNullOrEmpty(GoogleClientId); } }
+        public bool GoogleHasStoredToken
+        {
+            get { return !string.IsNullOrEmpty(GoogleRefreshTokenProtected) && !string.IsNullOrEmpty(GoogleClientId); }
+        }
+
+        public bool GoogleConnected
+        {
+            get
+            {
+                if (!GoogleHasStoredToken) return false;
+                var refresh = Secret.Unprotect(GoogleRefreshTokenProtected);
+                if (string.IsNullOrEmpty(refresh)) return false;
+                if (!string.IsNullOrEmpty(GoogleClientSecretProtected) &&
+                    string.IsNullOrEmpty(Secret.Unprotect(GoogleClientSecretProtected)))
+                    return false;
+                return true;
+            }
+        }
+
+        public bool GoogleTokenCorrupted
+        {
+            get { return GoogleHasStoredToken && !GoogleConnected; }
+        }
     }
 }

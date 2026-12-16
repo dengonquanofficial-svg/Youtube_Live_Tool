@@ -1,4 +1,4 @@
-﻿YOUTUBE LIVE TOOL 2.0.3 - HƯỚNG DẪN TRIỂN KHAI TRÊN VPS (Windows 7 SP1+ / Server 2012 R2+)
+﻿YOUTUBE LIVE TOOL 2.0.4 - HƯỚNG DẪN TRIỂN KHAI TRÊN VPS (Windows 7 SP1+ / Server 2012 R2+)
 =======================================================================================
 
 1. CÀI ĐẶT 1-CLICK & NÂNG CẤP (1 FILE .EXE DUY NHẤT)
@@ -27,21 +27,24 @@ Windows 7 SP1 cần có:
   chủ động làm mới phiên FFmpeg mỗi 14 ngày để tránh tràn mốc thời gian FLV 32-bit
   ở ngày 24.85, và ghi trạng thái đệm nhẹ IOPS để VPS ổn định nhiều luồng.
 - Nếu dùng máy chủ mặc định của YouTube (a.rtmp/a.rtmps) mà lỗi kết nối 3 lần liên tiếp,
-  LiveEngine tự luân phiên sang YouTube Backup Server (?backup=1) để giữ phát sóng.
+  LiveEngine tự luân phiên sang YouTube Backup Server (?backup=1) và hiển thị trong tooltip.
 - Màn chính YoutubeLiveTool.exe quản lý tất cả pop-up siêu gọn (248×134, lưới thông số 2×2)
   trong cùng 1 tiến trình UI. Có nút "Mở tất cả pop-up" và "Xếp lưới pop-up".
   Nhóm Taskbar của các pop-up luồng tách biệt hoàn toàn với Màn chính:
   + Mọi luồng đang chạy luôn tự có pop-up hiện rõ trên Taskbar (thu nhỏ về Taskbar vẫn giữ
     tên luồng + chấm màu trạng thái để không bao giờ bị mất dấu luồng đang phát), chỉ đóng
-    hẳn khi người dùng bấm Dừng; bấm chuột phải thanh tiêu đề pop-up -> "Mở màn chính".
+    hẳn khi người dùng bấm Dừng; bấm chuột phải thanh tiêu đề pop-up -> "Đổi tên luồng..." / "Mở màn chính".
   + Bấm X trên Màn chính chỉ ẩn Màn chính khỏi màn hình và Taskbar để chạy ngầm, KHÔNG
     làm tắt pop-up các luồng; mở lại Màn chính qua shortcut Youtube Live Tool.
+  + Cho phép đổi tên hiển thị của luồng ngay khi đang phát (0 ms gián đoạn) từ Chi tiết,
+    System Menu pop-up hoặc chuột phải dòng ở Màn chính.
   + Giao diện tự hiển thị/bù FPS chuẩn xác cho cả các luồng đang chạy dở ngay khi vừa cập nhật.
-- Khi luồng đang chạy, cửa sổ Chi tiết tự khoá chỉnh sửa Video / Lịch phát / Stream key
-  để tránh xung đột; muốn sửa hãy bấm Dừng ở pop-up trước. Cài đặt chung tinh giản còn 1 nút
-  "Lưu cài đặt" duy nhất ở chân cửa sổ.
+- Khi luồng đang chạy, cửa sổ Chi tiết khoá chỉnh sửa Video / Lịch phát / Stream key
+  (vẫn đổi tên luồng được); muốn sửa cấu hình phát hãy bấm Dừng ở pop-up trước. Cài đặt
+  chung tinh giản còn 1 nút "Lưu cài đặt" duy nhất ở chân cửa sổ.
 - Toàn bộ lịch phát (chọn Ngày + Giờ 00-23 + Phút 00-59) và nhật ký cố định theo
-  Giờ Việt Nam (UTC+7), độc lập hoàn toàn với múi giờ cài trên VPS.
+  Giờ Việt Nam (UTC+7), độc lập hoàn toàn với múi giờ cài trên VPS; chặn chọn nhầm giờ bắt đầu
+  ở quá khứ và cảnh báo nếu 2 luồng dùng trùng Stream Key.
 
 3. CHẾ ĐỘ WINDOWS SERVICE (VPS TỰ BẬT KHÔNG CẦN ĐĂNG NHẬP & AN TOÀN KHI RDP LOG OFF)
 -----------------------------------------------------------------------------------
@@ -60,9 +63,22 @@ Windows 7 SP1 cần có:
 a) Không cho Windows Update tự khởi động lại máy trong giờ cao điểm (hoặc tắt auto-restart).
 b) Power Options -> High performance; Sleep = Never; Turn off hard disk = Never.
 c) Video đạt chuẩn YouTube Live RTMP:
-   - Hình H.264 8-bit (yuv420p), FPS cố định (CFR), keyframe <= 4 giây (Chuẩn hoá mặc định 2 giây).
-   - Bắt buộc có âm thanh AAC Stereo 44.1 / 48 kHz (video không tiếng sẽ không đẩy được live).
-   - Nếu là video quay điện thoại có cờ xoay (90°/270°) hoặc khác thông số trong playlist,
-     hãy bấm "Chuẩn hoá" 1 lần (bắt buộc dừng luồng trước): tool tự xoay đúng chiều, chèn
-     tiếng chuẩn nếu thiếu và căn khớp hình-tiếng để chạy -c copy nhiều vòng mượt mà, CPU rất thấp.
+   - Hình H.264 High 8-bit (yuv420p, tv/bt709), FPS cố định chuẩn (24000/1001, 30000/1001,
+     60000/1001 hoặc nguyên <= 60), timescale 90000, keyframe <= 4 giây (Chuẩn hoá mặc định 2s).
+   - Bắt buộc có âm thanh AAC Stereo 44.1 / 48 kHz (Chuẩn hoá xuất AAC 192 kbps).
+   - Nếu là video quay điện thoại có cờ xoay, HDR/bt2020, full-range yuvj420p, bitrate quá cao
+     hoặc khác thông số trong playlist, hãy bấm "Chuẩn hoá" 1 lần (bắt buộc dừng luồng trước):
+     tool tự đồng bộ cả video đầu nếu cần để playlist chạy -c copy mượt, 0 cảnh báo Non-monotonic DTS.
 d) Nhật ký mặc định giữ 7 ngày / tối đa 20 MB mỗi luồng, tự xoay vòng và dọn cũ.
+
+5. CẤU HÌNH YOUTUBE STUDIO CHUẨN THEO TỪNG CHẾ ĐỘ
+--------------------------------------------------
+- Quyền riêng tư (Privacy): chọn Public (Công khai) khi phát thật; mỗi luồng 1 Stream Key riêng.
+- Stream latency: chọn Normal latency (tương thích chuẩn B-frames -bf 2).
+- Live xuyên 24/7 (Chạy ngay, không đặt giờ dừng) hoặc Đặt lịch chạy xuyên:
+  + BẬT Enable Auto-start (bắt buộc với luồng đặt lịch để tự lên sóng không kẹt Preview).
+  + BẮT BUỘC TẮT Enable Auto-stop (tránh mất phiên khi rớt mạng ngắn hoặc làm mới 14 ngày).
+  + Nên TẮT DVR nếu chạy > 12h (BẬT "Unlist live replay once stream ends" nếu cần).
+- Live có thời hạn / Đặt lịch có thời hạn (có giờ dừng <= 12 giờ):
+  + BẬT Enable Auto-start + BẬT Enable Auto-stop (giúp YouTube tự kết thúc gọn khi hết giờ).
+  + BẬT Enable DVR nếu muốn người xem tua lại trong buổi live (tối đa 12 giờ).

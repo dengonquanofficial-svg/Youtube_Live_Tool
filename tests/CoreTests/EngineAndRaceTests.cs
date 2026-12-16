@@ -521,6 +521,95 @@ namespace LiveTool.Tests
             }
         }
 
+        public static void BackupFailover_Sets_UsingBackupServer_In_Status(TestContext ctx)
+        {
+            // 1. FormatBitrate >= 10000 kbps sang Mbps
+            Assert.Equal("–", ProcessUtil.FormatBitrate(0));
+            Assert.Equal("4500 kbps", ProcessUtil.FormatBitrate(4500));
+            Assert.Equal("9999 kbps", ProcessUtil.FormatBitrate(9999));
+            Assert.Equal("10.0 Mbps", ProcessUtil.FormatBitrate(10000));
+            Assert.Equal("18.5 Mbps", ProcessUtil.FormatBitrate(18500));
+
+            // 2. Engine.ApplyBackupFailover
+            int fails = 0;
+            bool useBackup = false;
+            fails++; Assert.False(LiveTool.Engine.Engine.ApplyBackupFailover(StreamConfig.DefaultServer, ref fails, ref useBackup));
+            fails++; Assert.False(LiveTool.Engine.Engine.ApplyBackupFailover(StreamConfig.DefaultServer, ref fails, ref useBackup));
+            fails++; Assert.True(LiveTool.Engine.Engine.ApplyBackupFailover(StreamConfig.DefaultServer, ref fails, ref useBackup));
+            Assert.True(useBackup, "After 3 consecutive failures on default YouTube ingest, must switch to backup server");
+            Assert.Equal(0, fails);
+
+            fails = 3;
+            Assert.True(LiveTool.Engine.Engine.ApplyBackupFailover(StreamConfig.DefaultServer, ref fails, ref useBackup));
+            Assert.False(useBackup, "Next 3 consecutive failures must toggle back to primary server");
+
+            fails = 3;
+            Assert.False(LiveTool.Engine.Engine.ApplyBackupFailover("demo", ref fails, ref useBackup), "Demo/custom server must not failover");
+
+            // 3. StreamStatus tuần tự hoá UsingBackupServer + tương thích ngược file cũ
+            var dataDir = Path.Combine(ctx.Root, "backup_status_data");
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(dataDir), "BackupStream"), ctx.AppDir);
+            sp.EnsureDirs();
+            RootSettings.Load(dataDir).Save(dataDir);
+
+            var cfg = new StreamConfig { Name = "BackupStream", RunMode = RunModes.Running, Server = StreamConfig.DefaultServer };
+            cfg.SetStreamKey("TEST-KEY-BKP-204");
+            cfg.Save(sp);
+
+            var legacyDict = new Dictionary<string, object>
+            {
+                { "State", StreamStates.Live },
+                { "Message", "Đang phát" },
+                { "UpdatedUtc", StreamStatus.Iso(DateTime.UtcNow) }
+            };
+            var legacyLoaded = StreamStatus.FromDict(legacyDict);
+            Assert.False(legacyLoaded.UsingBackupServer, "Legacy status without UsingBackupServer key must default false");
+
+            var backupSt = new StreamStatus
+            {
+                State = StreamStates.Live,
+                Message = "Đang phát",
+                UpdatedUtc = StreamStatus.Iso(DateTime.UtcNow),
+                LiveSinceUtc = StreamStatus.Iso(DateTime.UtcNow.AddMinutes(-1)),
+                BitrateKbps = 18500,
+                Speed = 1.0,
+                Fps = 60,
+                UsingBackupServer = true,
+                RunMode = RunModes.Running
+            };
+            JsonFile.WriteDict(sp.StatusFile, backupSt.ToDict(), false, false);
+            var diskSt = JsonFile.Read(sp.StatusFile, StreamStatus.FromDict);
+            Assert.True(diskSt.UsingBackupServer, "UsingBackupServer == true must roundtrip through status.json");
+
+            // 4. Kiểm chứng UI tooltip trên StreamPopupForm & StreamTable + hiển thị 18.5 Mbps
+            using (var engineLock = InstanceLock.TryAcquire(InstanceLock.EngineName(sp)))
+            {
+                Assert.NotNull(engineLock);
+                var entry = LiveTool.Manager.StreamRepository.Load(sp);
+                Assert.True(entry.EngineAlive);
+
+                using (var pf = new LiveTool.Manager.StreamPopupForm(sp, cfg, -1, null))
+                {
+                    pf.ShowInTaskbar = false;
+                    pf.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+                    pf.Location = new System.Drawing.Point(-3200, -3200);
+                    pf.Show();
+                    pf.ApplySnapshot(entry);
+                    Assert.Equal("18.5 Mbps", pf.GetMetricText("Bitrate"));
+                    Assert.Contains(pf.StatusTooltipText, "?backup=1");
+                }
+
+                using (var host = new System.Windows.Forms.Form())
+                {
+                    var table = new LiveTool.Manager.StreamTable();
+                    host.Controls.Add(table);
+                    host.CreateControl();
+                    table.Update(new List<LiveTool.Manager.StreamEntry> { entry });
+                    Assert.Contains(table.GetRowTooltip(sp.Dir), "?backup=1");
+                }
+            }
+        }
+
         static void StopAndWait(StreamPaths sp)
         {
             try

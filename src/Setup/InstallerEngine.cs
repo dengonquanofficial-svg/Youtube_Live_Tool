@@ -35,7 +35,7 @@ namespace LiveTool.Setup
 
     public static class InstallerEngine
     {
-        public const string CurrentVersion = "2.0.3";
+        public const string CurrentVersion = "2.0.4";
         const string Prefix = "payload/";
         const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\YoutubeLiveTool";
 

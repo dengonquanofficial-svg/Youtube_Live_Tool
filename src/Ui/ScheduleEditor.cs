@@ -16,9 +16,18 @@ namespace LiveTool.Ui
         readonly DateTimeBox _start, _end;
         readonly FlatCheck _hasEnd;
         readonly WrapLabel _summary;
+        readonly WrapLabel _ytGuide;
         bool _loading;
         bool _locked;
         public event EventHandler Changed;
+
+        public string YoutubeGuidanceText { get { return _ytGuide.Text; } }
+
+        const string YoutubeStudioHint =
+            "• Stream latency: chọn Normal latency (tương thích chuẩn B-frames -bf 2 tốt hơn Ultra low-latency).\n" +
+            "• Quyền riêng tư (Privacy): nhớ đặt Public (Công khai) khi phát thật.\n" +
+            "• Stream Key: mỗi luồng chạy song song PHẢI dùng 1 Stream Key riêng trong YouTube Studio.\n" +
+            "• Khi đặt lịch: đặt giờ bắt đầu trên tool sớm hơn ~1 phút so với giờ hẹn trên YouTube.";
 
         public ScheduleEditor(ScheduleConfig initial)
         {
@@ -47,6 +56,12 @@ namespace LiveTool.Ui
 
             _summary = Add(UiKit.Desc(""));
 
+            var guideCard = new CardPanel { FillColor = Theme.Subtle, Padding = new Padding(12, 8, 12, 8), Spacing = 3 };
+            guideCard.Add(UiKit.Heading("Gợi ý cài đặt trên YouTube Studio", YoutubeStudioHint));
+            _ytGuide = guideCard.Add(new WrapLabel("", Theme.Small, Theme.Text));
+            UiKit.Hint(_ytGuide, YoutubeStudioHint);
+            Add(guideCard);
+
             _now.CheckedChanged += (s, e) => { if (_now.Checked) OnChanged(); };
             _at.CheckedChanged += (s, e) => { if (_at.Checked) OnChanged(); };
             _start.TextChanged += (s, e) => OnChanged();
@@ -57,12 +72,14 @@ namespace LiveTool.Ui
 
         public void SetLocked(bool locked)
         {
+            bool changed = _locked != locked;
             _locked = locked;
             _now.Enabled = !locked;
             _at.Enabled = !locked;
             _start.Enabled = !locked && _at.Checked;
             _hasEnd.Enabled = !locked;
             _end.Enabled = !locked && _hasEnd.Checked;
+            if (changed && !_loading) OnChanged();
         }
 
         static Label Label(string text)
@@ -84,13 +101,25 @@ namespace LiveTool.Ui
             OnChanged();
         }
 
+        public static string BuildYoutubeGuidance(bool isScheduled, bool hasStopTime)
+        {
+            if (!isScheduled && !hasStopTime)
+                return "YouTube Studio: BẬT Auto-start · TẮT Auto-stop (tránh mất phiên khi rớt mạng hoặc làm mới 14 ngày) · Normal latency · Nên TẮT DVR nếu chạy > 12h.";
+            if (!isScheduled && hasStopTime)
+                return "YouTube Studio: BẬT Auto-start · BẬT Auto-stop · Normal latency (hoặc Low-latency) · BẬT DVR nếu phát ≤ 12h.";
+            if (isScheduled && !hasStopTime)
+                return "YouTube Studio: BẮT BUỘC BẬT Auto-start (tắt sẽ chỉ Preview) · BẮT BUỘC TẮT Auto-stop · Normal latency · TẮT DVR nếu phát > 12h.";
+            return "YouTube Studio: BẮT BUỘC BẬT Auto-start · BẬT Auto-stop · Normal latency · BẬT DVR nếu phát ≤ 12h.";
+        }
+
         void OnChanged()
         {
             if (_loading) return;
             _startRow.Visible = _at.Checked;
             _start.Enabled = !_locked && _at.Checked;
+            _ytGuide.Text = BuildYoutubeGuidance(_at.Checked, _hasEnd.Checked);
             var errors = new List<string>();
-            var s = Read(errors);
+            var s = Read(errors, !_locked);
             if (errors.Count > 0)
             {
                 _summary.Text = errors[0];
@@ -99,7 +128,9 @@ namespace LiveTool.Ui
             else
             {
                 var now = VnClock.Now;
-                string start = s.IsScheduled ? "Bắt đầu " + ScheduleConfig.FormatWhen(s.StartAt.Value, now) : "Phát ngay khi bấm Bắt đầu";
+                string start = s.IsScheduled
+                    ? (s.StartAt != null ? "Bắt đầu " + ScheduleConfig.FormatWhen(s.StartAt.Value, now) : "Lên lịch")
+                    : "Phát ngay khi bấm Bắt đầu";
                 string stop = s.StopAt == null
                     ? "phát liên tục, không tự dừng."
                     : "dừng hẳn lúc " + ScheduleConfig.FormatWhen(s.StopAt.Value, now) + " (phát khoảng " + Span(s.StopAt.Value - (s.StartAt ?? now)) + ").";
@@ -124,6 +155,11 @@ namespace LiveTool.Ui
 
         public ScheduleConfig Read(List<string> errors)
         {
+            return Read(errors, true);
+        }
+
+        public ScheduleConfig Read(List<string> errors, bool requireFutureStart)
+        {
             var s = new ScheduleConfig { Kind = _at.Checked ? ScheduleConfig.KindOnce : ScheduleConfig.KindAlways };
             if (_at.Checked)
             {
@@ -135,7 +171,7 @@ namespace LiveTool.Ui
                 if (_end.Value == null) errors.Add("Thời điểm dừng chưa đúng dạng ngày/tháng/năm giờ:phút.");
                 else s.OnceEnd = ScheduleConfig.FormatDate(new DateTimeOffset(DateTime.SpecifyKind(_end.Value.Value, DateTimeKind.Unspecified), VnClock.Offset));
             }
-            if (errors.Count == 0) errors.AddRange(s.Validate(VnClock.Now));
+            if (errors.Count == 0) errors.AddRange(s.Validate(VnClock.Now, requireFutureStart));
             return s;
         }
     }

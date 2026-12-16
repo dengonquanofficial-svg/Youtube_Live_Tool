@@ -81,6 +81,58 @@ namespace LiveTool.Ui
             Show(owner, title, message, Theme.Danger);
         }
 
+        public static string Prompt(IWin32Window owner, string title, string description, string initialValue, Func<string, string> validate, string confirmText = "Lưu")
+        {
+            using (var d = new FluentDialog(title, 460))
+            {
+                if (owner == null) d.StartPosition = FormStartPosition.CenterScreen;
+                d.Body.Add(UiKit.Subtitle(title));
+                if (!string.IsNullOrEmpty(description))
+                    d.Body.Add(UiKit.Desc(description));
+                var tb = d.Body.Add(UiKit.TextBox(initialValue ?? "", 416));
+                var errLbl = d.Body.Add(UiKit.Desc(""));
+                errLbl.ForeColor = Theme.Danger;
+                errLbl.Visible = false;
+
+                tb.TextChanged += (s, e) =>
+                {
+                    if (tb.Invalid) tb.Invalid = false;
+                    if (errLbl.Visible)
+                    {
+                        errLbl.Visible = false;
+                        d.FitHeight();
+                    }
+                };
+
+                string result = null;
+                var ok = new FluentButton(confirmText, ButtonKind.Primary);
+                var cancel = new FluentButton("Huỷ", ButtonKind.Secondary) { DialogResult = DialogResult.Cancel };
+                ok.Click += (s, e) =>
+                {
+                    var val = tb.Text ?? "";
+                    var err = validate != null ? validate(val) : null;
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        tb.Invalid = true;
+                        errLbl.Text = err;
+                        errLbl.Visible = true;
+                        d.FitHeight();
+                        tb.Focus();
+                        tb.SelectAll();
+                        return;
+                    }
+                    result = val.Trim();
+                    d.DialogResult = DialogResult.OK;
+                    d.Close();
+                };
+                d.SetButtons(cancel, ok);
+                d.AcceptButton = ok;
+                d.CancelButton = cancel;
+                d.Shown += (s, e) => { tb.Focus(); tb.SelectAll(); };
+                return (owner == null ? d.ShowDialog() : d.ShowDialog(owner)) == DialogResult.OK ? result : null;
+            }
+        }
+
         static void Show(IWin32Window owner, string title, string message, Color color)
         {
             using (var d = new FluentDialog(title, 460))

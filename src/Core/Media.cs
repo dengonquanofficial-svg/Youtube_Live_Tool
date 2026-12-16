@@ -15,10 +15,18 @@ namespace LiveTool.Core
         public bool Readable;
         public string Error = "";
         public string VideoCodec = "";
+        public string VideoProfile = "";
         public string AudioCodec = "";
         public int Width, Height;
         public string PixFmt = "";
         public double Fps;
+        public int Timescale;
+        public string ColorSpace = "";
+        public string ColorRange = "";
+        public bool IsFullRange;
+        public bool IsHdrOrWideGamut;
+        public int TotalBitrateKbps;
+        public int VideoBitrateKbps;
         public bool VariableFps;
         public int SampleRate;
         public int Channels;
@@ -48,8 +56,8 @@ namespace LiveTool.Core
         {
             get
             {
-                return string.Format(CultureInfo.InvariantCulture, "{0}|{1}x{2}|{3}|{4:0.##}|{5}|{6}|{7}",
-                    VideoCodec, Width, Height, PixFmt, Fps, AudioCodec, SampleRate, Channels);
+                return string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}x{3}|{4}|{5:0.##}|{6}|{7}|{8}|{9}",
+                    VideoCodec, VideoProfile, Width, Height, PixFmt, Fps, Timescale, AudioCodec, SampleRate, Channels);
             }
         }
 
@@ -74,10 +82,16 @@ namespace LiveTool.Core
     public static class MediaProbe
     {
         static readonly Regex RxDuration = new Regex(@"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.Compiled);
+        static readonly Regex RxDurationBitrate = new Regex(@"bitrate:\s*(\d+)\s*kb/s", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxStream = new Regex(@"^\s*Stream\s+#0:\d+[^:]*:\s*(Video|Audio):\s*(.+)$", RegexOptions.Compiled);
         static readonly Regex RxRes = new Regex(@"\b(\d{2,5})x(\d{2,5})\b", RegexOptions.Compiled);
         static readonly Regex RxFps = new Regex(@"\b(\d+(?:\.\d+)?)\s+fps\b", RegexOptions.Compiled);
         static readonly Regex RxTbr = new Regex(@"\b(\d+(?:\.\d+)?)\s+tbr\b", RegexOptions.Compiled);
+        static readonly Regex RxTbn = new Regex(@"\b(\d+(?:\.\d+)?)\s*([kKmM])?\s+tbn\b", RegexOptions.Compiled);
+        static readonly Regex RxStreamBitrate = new Regex(@"\b(\d+)\s*kb/s\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxVideoProfile = new Regex(@"^[a-z0-9_]+\s*\(([^)]+)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxColorTv = new Regex(@"\btv\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxColorPc = new Regex(@"\bpc\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxHz = new Regex(@"\b(\d+)\s+Hz\b", RegexOptions.Compiled);
         static readonly Regex RxChannels = new Regex(@"\b(\d+)\s+channels?\b", RegexOptions.Compiled);
         static readonly Regex RxPtsTime = new Regex(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.Compiled);
@@ -133,63 +147,10 @@ namespace LiveTool.Core
                 var rules = VideoRules.Current ?? new VideoRules();
                 if (rules.MaxKeyframeSec > 0)
                     r.MaxKeyframeGapSec = KeyframeGap(ffmpegExe, file, r.DurationSec);
-
-                if (!string.Equals(r.VideoCodec, "h264", StringComparison.OrdinalIgnoreCase))
-                {
-                    r.Critical = true;
-                    r.Issues.Add("Hình dạng " + r.VideoCodec.ToUpperInvariant() + ": YouTube RTMP chỉ nhận H.264. Bấm Chuẩn hoá trước khi phát.");
-                }
-                if (r.RotationDegrees != 0)
-                {
-                    r.Critical = true;
-                    r.Issues.Add("Video có cờ xoay " + r.RotationDegrees + "° (quay điện thoại): đẩy trực tiếp lên FLV/YouTube sẽ bị xoay sai chiều. Bấm Chuẩn hoá trước khi phát.");
-                }
-                if (r.HasAudio && !string.Equals(r.AudioCodec, "aac", StringComparison.OrdinalIgnoreCase) && !string.Equals(r.AudioCodec, "mp3", StringComparison.OrdinalIgnoreCase))
-                {
-                    r.Critical = true;
-                    r.Issues.Add("Tiếng dạng " + r.AudioCodec.ToUpperInvariant() + ": RTMP chỉ nhận AAC hoặc MP3. Bấm Chuẩn hoá trước khi phát.");
-                }
-                if (IsHighBitDepthPixFmt(r.PixFmt))
-                {
-                    r.Critical = true;
-                    r.Issues.Add("Màu " + r.PixFmt + " (10-bit+): YouTube RTMP H.264 yêu cầu 8-bit (yuv420p). Bấm Chuẩn hoá trước khi phát.");
-                }
-                else if (r.PixFmt != "yuv420p" && r.PixFmt.Length > 0)
-                    r.Issues.Add("Màu " + r.PixFmt + " (không phải 8-bit thường): YouTube có thể hiển thị sai màu.");
-
-                if (rules.MaxKeyframeSec > 0 && r.MaxKeyframeGapSec > rules.MaxKeyframeSec + 0.1)
-                    r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Keyframe cách {0:0.#} giây (quy định ≤ {1}): YouTube có thể báo chất lượng kém.", r.MaxKeyframeGapSec, rules.MaxKeyframeSec));
-                if (rules.WarnVariableFps && r.VariableFps)
-                    r.Issues.Add("Số khung hình mỗi giây không đều: có thể giật nhẹ.");
-                if (rules.WarnNoAudio && !r.HasAudio)
-                {
-                    r.Critical = true;
-                    r.Issues.Add("Video không có tiếng: YouTube Live yêu cầu phải có âm thanh. Bấm Chuẩn hoá để tự thêm track tiếng chuẩn AAC.");
-                }
-                if (r.HasAudio && r.Channels > 2)
-                    r.Issues.Add("Âm thanh " + r.Channels + " kênh: YouTube Live ổn định nhất với Stereo (2 kênh). Nên bấm Chuẩn hoá.");
-                if (r.HasAudio && string.Equals(r.AudioCodec, "mp3", StringComparison.OrdinalIgnoreCase) &&
-                    r.SampleRate > 0 && r.SampleRate != 44100 && r.SampleRate != 22050 && r.SampleRate != 11025)
-                {
-                    r.Critical = true;
-                    r.Issues.Add("Tiếng MP3 " + r.SampleRate + " Hz không tương thích chuẩn FLV/RTMP. Bấm Chuẩn hoá sang AAC 44.1kHz.");
-                }
-                else if (r.HasAudio && r.SampleRate > 0 && r.SampleRate != 44100 && r.SampleRate != 48000)
-                {
-                    r.Issues.Add("Tần số âm thanh " + r.SampleRate + " Hz (YouTube khuyến nghị 44.1 hoặc 48 kHz). Nên bấm Chuẩn hoá.");
-                }
-                if (rules.MinDurationSec > 0 && r.DurationSec < rules.MinDurationSec)
-                    r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Dài {0:0} giây, ngắn hơn mức tối thiểu {1} giây.", r.DurationSec, rules.MinDurationSec));
-                if (r.StartSec > 0.15)
-                    r.Issues.Add("Mốc thời gian bắt đầu lệch (" + r.StartSec.ToString("0.0", CultureInfo.InvariantCulture) + "s): đoạn nối lặp có thể khựng — nên bấm Chuẩn hoá.");
                 if (r.HasAudio && r.DurationSec >= 1.5)
-                {
                     r.AvDurationDiffSec = CheckAvTailMismatch(ffmpegExe, file, r.DurationSec);
-                    if (r.AvDurationDiffSec >= 0.25)
-                        r.Issues.Add("Hình và tiếng lệch độ dài " + r.AvDurationDiffSec.ToString("0.0", CultureInfo.InvariantCulture) + "s (đoạn nối lặp sẽ khựng) — nên bấm Chuẩn hoá.");
-                }
-                if (rules.WarnPlaylistMismatch && reference != null && reference.Readable && r.Signature != reference.Signature)
-                    r.Issues.Add("Khác video đầu playlist (" + reference.Short + " → " + r.Short + "): chỗ chuyển bài có thể giật hoặc mất tiếng. Bấm Chuẩn hoá để đồng bộ.");
+
+                EvaluateRules(r, reference, rules);
             }
             catch (Exception ex)
             {
@@ -197,6 +158,95 @@ namespace LiveTool.Core
                 r.Error = ex.Message;
             }
             return r;
+        }
+
+        public static void EvaluateRules(ProbeResult r, ProbeResult reference, VideoRules rules = null)
+        {
+            if (r == null || !r.Readable) return;
+            rules = rules ?? VideoRules.Current ?? new VideoRules();
+            r.Issues.Clear();
+            r.Critical = false;
+
+            if (!string.Equals(r.VideoCodec, "h264", StringComparison.OrdinalIgnoreCase))
+            {
+                r.Critical = true;
+                r.Issues.Add("Hình dạng " + r.VideoCodec.ToUpperInvariant() + ": YouTube RTMP chỉ nhận H.264. Bấm Chuẩn hoá trước khi phát.");
+            }
+            if (r.RotationDegrees != 0)
+            {
+                r.Critical = true;
+                r.Issues.Add("Video có cờ xoay " + r.RotationDegrees + "° (quay điện thoại): đẩy trực tiếp lên FLV/YouTube sẽ bị xoay sai chiều. Bấm Chuẩn hoá trước khi phát.");
+            }
+            if (r.HasAudio && !string.Equals(r.AudioCodec, "aac", StringComparison.OrdinalIgnoreCase) && !string.Equals(r.AudioCodec, "mp3", StringComparison.OrdinalIgnoreCase))
+            {
+                r.Critical = true;
+                r.Issues.Add("Tiếng dạng " + r.AudioCodec.ToUpperInvariant() + ": RTMP chỉ nhận AAC hoặc MP3. Bấm Chuẩn hoá trước khi phát.");
+            }
+            if (IsHighBitDepthPixFmt(r.PixFmt))
+            {
+                r.Critical = true;
+                r.Issues.Add("Màu " + r.PixFmt + " (10-bit+): YouTube RTMP H.264 yêu cầu 8-bit (yuv420p). Bấm Chuẩn hoá trước khi phát.");
+            }
+            else if (r.IsFullRange)
+            {
+                r.Issues.Add("Màu dải rộng full-range (" + (string.IsNullOrEmpty(r.PixFmt) ? "pc" : r.PixFmt) + "): YouTube Live chuẩn hoá dải TV nên có thể bết tối/cháy sáng. Nên bấm Chuẩn hoá.");
+            }
+            else if (r.PixFmt != "yuv420p" && r.PixFmt.Length > 0)
+            {
+                r.Issues.Add("Màu " + r.PixFmt + " (không phải 8-bit thường): YouTube có thể hiển thị sai màu.");
+            }
+
+            if (r.IsHdrOrWideGamut)
+                r.Issues.Add("Video dùng không gian màu HDR/BT.2020: đẩy RTMP dễ sai/nhạt màu, nên bấm Chuẩn hoá về SDR (BT.709/TV).");
+
+            if (r.Fps > 60.5)
+                r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Tốc độ {0:0.##} fps vượt giới hạn 60 fps của YouTube Live. Hãy bấm Chuẩn hoá.", r.Fps));
+
+            bool oddRes = (r.Width > 0 && r.Width % 2 != 0) || (r.Height > 0 && r.Height % 2 != 0);
+            if (oddRes)
+                r.Issues.Add("Độ phân giải cạnh lẻ (" + r.Width + "x" + r.Height + "): không tương thích chuẩn H.264/yuv420p. Hãy bấm Chuẩn hoá.");
+
+            bool swapRot = r.RotationDegrees == 90 || r.RotationDegrees == 270;
+            int effW = swapRot ? r.Height : r.Width;
+            int effH = swapRot ? r.Width : r.Height;
+            if (effW > 0 && effH > 0 && (Math.Max(effW, effH) > 3840 || Math.Min(effW, effH) > 2160))
+                r.Issues.Add("Độ phân giải " + effW + "x" + effH + " vượt chuẩn 4K (3840x2160) của YouTube Live. Hãy bấm Chuẩn hoá.");
+
+            int checkKbps = r.VideoBitrateKbps > 0 ? r.VideoBitrateKbps : r.TotalBitrateKbps;
+            int shortSide = (effW > 0 && effH > 0) ? Math.Min(effW, effH) : effH;
+            int maxKbps = shortSide > 1080 ? 40000 : 15000;
+            if (checkKbps > maxKbps)
+                r.Issues.Add("Bitrate nguồn cao (" + ProcessUtil.FormatBitrate(checkKbps) + " > " + ProcessUtil.FormatBitrate(maxKbps) + "): dễ nghẽn upload VPS hoặc tụt tốc độ < 0.95x. Nên bấm Chuẩn hoá.");
+
+            if (rules.MaxKeyframeSec > 0 && r.MaxKeyframeGapSec > rules.MaxKeyframeSec + 0.1)
+                r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Keyframe cách {0:0.#} giây (quy định ≤ {1}): YouTube có thể báo chất lượng kém.", r.MaxKeyframeGapSec, rules.MaxKeyframeSec));
+            if (rules.WarnVariableFps && r.VariableFps)
+                r.Issues.Add("Số khung hình mỗi giây không đều: có thể giật nhẹ.");
+            if (rules.WarnNoAudio && !r.HasAudio)
+            {
+                r.Critical = true;
+                r.Issues.Add("Video không có tiếng: YouTube Live yêu cầu phải có âm thanh. Bấm Chuẩn hoá để tự thêm track tiếng chuẩn AAC.");
+            }
+            if (r.HasAudio && r.Channels > 2)
+                r.Issues.Add("Âm thanh " + r.Channels + " kênh: YouTube Live ổn định nhất với Stereo (2 kênh). Nên bấm Chuẩn hoá.");
+            if (r.HasAudio && string.Equals(r.AudioCodec, "mp3", StringComparison.OrdinalIgnoreCase) &&
+                r.SampleRate > 0 && r.SampleRate != 44100 && r.SampleRate != 22050 && r.SampleRate != 11025)
+            {
+                r.Critical = true;
+                r.Issues.Add("Tiếng MP3 " + r.SampleRate + " Hz không tương thích chuẩn FLV/RTMP. Bấm Chuẩn hoá sang AAC.");
+            }
+            else if (r.HasAudio && r.SampleRate > 0 && r.SampleRate != 44100 && r.SampleRate != 48000)
+            {
+                r.Issues.Add("Tần số âm thanh " + r.SampleRate + " Hz (YouTube khuyến nghị 44.1 hoặc 48 kHz). Nên bấm Chuẩn hoá.");
+            }
+            if (rules.MinDurationSec > 0 && r.DurationSec < rules.MinDurationSec)
+                r.Issues.Add(string.Format(CultureInfo.InvariantCulture, "Dài {0:0} giây, ngắn hơn mức tối thiểu {1} giây.", r.DurationSec, rules.MinDurationSec));
+            if (r.StartSec > 0.15)
+                r.Issues.Add("Mốc thời gian bắt đầu lệch (" + r.StartSec.ToString("0.0", CultureInfo.InvariantCulture) + "s): đoạn nối lặp có thể khựng — nên bấm Chuẩn hoá.");
+            if (r.HasAudio && r.DurationSec >= 1.5 && r.AvDurationDiffSec >= 0.25)
+                r.Issues.Add("Hình và tiếng lệch độ dài " + r.AvDurationDiffSec.ToString("0.0", CultureInfo.InvariantCulture) + "s (đoạn nối lặp sẽ khựng) — nên bấm Chuẩn hoá.");
+            if (rules.WarnPlaylistMismatch && reference != null && reference.Readable && r.Signature != reference.Signature)
+                r.Issues.Add("Khác video đầu playlist (" + reference.Short + " → " + r.Short + "): chỗ chuyển bài/tbn/profile có thể giật hoặc mất tiếng. Bấm Chuẩn hoá để đồng bộ.");
         }
 
         public static void ParseProbeOutput(string stderr, ProbeResult r)
@@ -228,6 +278,12 @@ namespace LiveTool.Core
                         double st;
                         if (double.TryParse(mStart.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out st) && st >= 0 && st <= 36000)
                             r.StartSec = st;
+                    }
+                    var mDb = RxDurationBitrate.Match(line);
+                    if (mDb.Success)
+                    {
+                        int kb;
+                        if (int.TryParse(mDb.Groups[1].Value, out kb) && kb > 0) r.TotalBitrateKbps = kb;
                     }
                     continue;
                 }
@@ -351,6 +407,12 @@ namespace LiveTool.Core
             var parts = SplitTopLevelCommas(body);
             if (parts.Count == 0) return;
             r.VideoCodec = FirstToken(parts[0]);
+            var mProf = RxVideoProfile.Match(parts[0]);
+            if (mProf.Success)
+            {
+                var prof = mProf.Groups[1].Value.Trim();
+                if (!prof.Contains("/")) r.VideoProfile = prof.ToLowerInvariant();
+            }
 
             double fpsVal = 0, tbrVal = 0;
             for (int i = 1; i < parts.Count; i++)
@@ -367,6 +429,13 @@ namespace LiveTool.Core
                     }
                     continue;
                 }
+                var mBr = RxStreamBitrate.Match(p);
+                if (mBr.Success && r.VideoBitrateKbps == 0)
+                {
+                    int kb;
+                    if (int.TryParse(mBr.Groups[1].Value, out kb) && kb > 0) r.VideoBitrateKbps = kb;
+                    continue;
+                }
                 var mFps = RxFps.Match(p);
                 if (mFps.Success)
                 {
@@ -379,9 +448,29 @@ namespace LiveTool.Core
                     double.TryParse(mTbr.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out tbrVal);
                     continue;
                 }
+                var mTbn = RxTbn.Match(p);
+                if (mTbn.Success && r.Timescale == 0)
+                {
+                    double tv;
+                    if (double.TryParse(mTbn.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out tv) && tv > 0)
+                    {
+                        var unit = mTbn.Groups[2].Value.ToLowerInvariant();
+                        double mult = unit == "k" ? 1000.0 : (unit == "m" ? 1000000.0 : 1.0);
+                        r.Timescale = (int)Math.Round(tv * mult);
+                    }
+                    continue;
+                }
                 if (i == 1 && string.IsNullOrEmpty(r.PixFmt) && p.Length > 0 && !char.IsDigit(p[0]))
                 {
                     r.PixFmt = FirstToken(p);
+                    var low = p.ToLowerInvariant();
+                    r.IsFullRange = r.PixFmt.StartsWith("yuvj", StringComparison.OrdinalIgnoreCase) || RxColorPc.IsMatch(low);
+                    r.ColorRange = r.IsFullRange ? "pc" : (RxColorTv.IsMatch(low) ? "tv" : "");
+                    if (low.Contains("bt2020") || low.Contains("smpte2084") || low.Contains("arib-std-b67"))
+                        r.IsHdrOrWideGamut = true;
+                    if (low.Contains("bt2020")) r.ColorSpace = "bt2020";
+                    else if (low.Contains("bt709")) r.ColorSpace = "bt709";
+                    else if (low.Contains("smpte170m") || low.Contains("bt470bg") || low.Contains("bt601")) r.ColorSpace = "bt601";
                 }
             }
             r.Fps = fpsVal > 0 ? fpsVal : tbrVal;
@@ -486,7 +575,7 @@ namespace LiveTool.Core
         }
     }
 
-    /// <summary>Chuẩn hoá một lần: H.264 yuv420p, keyframe 2 giây, fps cố định, AAC 44.1kHz stereo.</summary>
+    /// <summary>Chuẩn hoá một lần: H.264 High yuv420p (tv/bt709), timescale 90000, keyframe 2 giây, fps chuẩn CFR, AAC 192k stereo.</summary>
     public static class Normalizer
     {
         public static int BitrateFor(int height, double fps)
@@ -500,17 +589,172 @@ namespace LiveTool.Core
             return high ? 25000 : 18000;
         }
 
+        public static void ResolveEncodeParams(int width, int height, double fps, out int bitrateKbps, out string level, out bool useBt709)
+        {
+            string fpsExpr; double effFps; int gopFrames;
+            FormatFpsSpec(fps, out fpsExpr, out effFps, out gopFrames);
+            if (width <= 0 || height <= 0) { width = 1920; height = 1080; }
+            width -= width % 2; height -= height % 2;
+            int shortSide = Math.Min(width, height);
+            bitrateKbps = BitrateFor(shortSide, effFps);
+            level = shortSide > 1080 ? "5.1" : (effFps > 40 ? "4.2" : "4.1");
+            useBt709 = shortSide >= 720;
+        }
+
+        /// <summary>
+        /// Gom danh sách video cần chuẩn hoá trong 1 lượt duy nhất cho playlist.
+        /// Khi playlist có &gt;= 2 video và video đầu tiên nằm trong targets (vốn lỗi hoặc được chèn vào do chưa đạt NormalizedSpec),
+        /// duyệt toàn bộ video còn lại chưa nằm trong targets, probe và gom vào nếu !MatchesNormalizedSpec.
+        /// </summary>
+        public static List<VideoItem> SelectPlaylistTargets(
+            IList<VideoItem> videos,
+            Func<VideoItem, ProbeResult> probeVideo,
+            out int width, out int height, out double fps, out int sampleRate)
+        {
+            width = 1920; height = 1080; fps = 30; sampleRate = 48000;
+            if (videos == null || videos.Count == 0) return new List<VideoItem>();
+
+            var selected = new HashSet<VideoItem>();
+            for (int i = 0; i < videos.Count; i++)
+            {
+                var v = videos[i];
+                if (v != null && !string.IsNullOrEmpty(v.Info) && !v.Ok)
+                    selected.Add(v);
+            }
+            if (selected.Count == 0) return new List<VideoItem>();
+
+            var first = probeVideo != null ? probeVideo(videos[0]) : null;
+            ResolveTargetSpec(first, out width, out height, out fps, out sampleRate);
+
+            if (videos.Count > 1 && !selected.Contains(videos[0]) && !MatchesNormalizedSpec(first, width, height, fps, sampleRate))
+                selected.Add(videos[0]);
+
+            if (videos.Count > 1 && selected.Contains(videos[0]) && probeVideo != null)
+            {
+                for (int i = 1; i < videos.Count; i++)
+                {
+                    var v = videos[i];
+                    if (v == null || selected.Contains(v)) continue;
+                    var p = probeVideo(v);
+                    if (!MatchesNormalizedSpec(p, width, height, fps, sampleRate))
+                        selected.Add(v);
+                }
+            }
+
+            var ordered = new List<VideoItem>();
+            for (int i = 0; i < videos.Count; i++)
+            {
+                if (videos[i] != null && selected.Contains(videos[i]))
+                    ordered.Add(videos[i]);
+            }
+            return ordered;
+        }
+
+        public static void FormatFpsSpec(double fps, out string fpsExpr, out double effectiveFps, out int gopFrames)
+        {
+            if (fps <= 0) fps = 30.0;
+            if (fps > 60.0) fps = 60.0;
+            if (Math.Abs(fps - 23.976) <= 0.03)
+            {
+                fpsExpr = "24000/1001";
+                effectiveFps = 24000.0 / 1001.0;
+                gopFrames = 48;
+                return;
+            }
+            if (Math.Abs(fps - 29.97) <= 0.03)
+            {
+                fpsExpr = "30000/1001";
+                effectiveFps = 30000.0 / 1001.0;
+                gopFrames = 60;
+                return;
+            }
+            if (Math.Abs(fps - 59.94) <= 0.06)
+            {
+                fpsExpr = "60000/1001";
+                effectiveFps = 60000.0 / 1001.0;
+                gopFrames = 120;
+                return;
+            }
+            int ifps = Math.Max(1, Math.Min(60, (int)Math.Round(fps)));
+            fpsExpr = ifps.ToString(CultureInfo.InvariantCulture);
+            effectiveFps = ifps;
+            gopFrames = ifps * 2;
+        }
+
+        public static void ResolveTargetSpec(ProbeResult first, out int width, out int height, out double fps, out int sampleRate)
+        {
+            width = 1920;
+            height = 1080;
+            fps = 30;
+            sampleRate = 48000;
+            if (first == null || !first.Readable) return;
+
+            if (first.Width > 0 && first.Height > 0)
+            {
+                bool swap = first.RotationDegrees == 90 || first.RotationDegrees == 270;
+                int rw = swap ? first.Height : first.Width;
+                int rh = swap ? first.Width : first.Height;
+                if (Math.Max(rw, rh) > 3840 || Math.Min(rw, rh) > 2160)
+                {
+                    double s = rw >= rh
+                        ? Math.Min(3840.0 / rw, 2160.0 / rh)
+                        : Math.Min(2160.0 / rw, 3840.0 / rh);
+                    rw = (int)Math.Round(rw * s);
+                    rh = (int)Math.Round(rh * s);
+                }
+                width = Math.Max(2, rw - (rw % 2));
+                height = Math.Max(2, rh - (rh % 2));
+            }
+            if (first.Fps > 0) fps = Math.Min(first.Fps, 60.0);
+            if (first.HasAudio && (first.SampleRate == 44100 || first.SampleRate == 48000))
+                sampleRate = first.SampleRate;
+        }
+
+        public static bool MatchesNormalizedSpec(ProbeResult p, int width, int height, double fps, int sampleRate)
+        {
+            if (p == null || !p.Readable || !p.Ok) return false;
+            int targetSr = (sampleRate == 44100 || sampleRate == 48000) ? sampleRate : 48000;
+            string fpsExpr; double effFps; int gopFrames;
+            FormatFpsSpec(fps, out fpsExpr, out effFps, out gopFrames);
+            int targetW = width <= 0 ? 1920 : width - (width % 2);
+            int targetH = height <= 0 ? 1080 : height - (height % 2);
+
+            if (!string.Equals(p.VideoCodec, "h264", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(p.VideoProfile, "high", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(p.PixFmt, "yuv420p", StringComparison.OrdinalIgnoreCase)) return false;
+            if (p.IsFullRange || p.IsHdrOrWideGamut) return false;
+            if (p.Width != targetW || p.Height != targetH || p.RotationDegrees != 0) return false;
+            if (Math.Abs(p.Fps - effFps) > 0.05) return false;
+            if (p.Timescale != 90000) return false;
+            if (!p.HasAudio || !string.Equals(p.AudioCodec, "aac", StringComparison.OrdinalIgnoreCase) || p.SampleRate != targetSr || p.Channels != 2)
+                return false;
+            if (Math.Min(targetW, targetH) >= 720 && (!string.Equals(p.ColorSpace, "bt709", StringComparison.OrdinalIgnoreCase) || !string.Equals(p.ColorRange, "tv", StringComparison.OrdinalIgnoreCase)))
+                return false;
+            return true;
+        }
+
+        /// <summary>
+        /// Chuyển mã file theo thông số đích (giữ tương thích 8 tham số, mặc định 48 kHz AAC 192k).
+        /// </summary>
+        public static string Run(string ffmpeg, string input, int width, int height, double fps, Action<int> progress, CancellationToken ct, out string error)
+        {
+            return Run(ffmpeg, input, width, height, fps, 48000, progress, ct, out error);
+        }
+
         /// <summary>
         /// Chuyển mã file theo thông số đích. Trả về đường dẫn file mới (.mp4) khi thành công.
         /// Dùng -map 0:V:0 để bỏ ảnh bìa, gắn KillOnCloseJob và chỉ thay/xoá file gốc sau khi thành công.
         /// </summary>
-        public static string Run(string ffmpeg, string input, int width, int height, double fps, Action<int> progress, CancellationToken ct, out string error)
+        public static string Run(string ffmpeg, string input, int width, int height, double fps, int targetSampleRate, Action<int> progress, CancellationToken ct, out string error)
         {
             error = null;
-            int ifps = (int)Math.Round(fps <= 0 ? 30 : Math.Min(fps, 60));
+            int sr = (targetSampleRate == 44100 || targetSampleRate == 48000) ? targetSampleRate : 48000;
+            string fpsExpr; double effFps; int gopFrames;
+            FormatFpsSpec(fps, out fpsExpr, out effFps, out gopFrames);
             if (width <= 0 || height <= 0) { width = 1920; height = 1080; }
             width -= width % 2; height -= height % 2;
-            int br = BitrateFor(height, ifps);
+            int br; string level; bool useBt709;
+            ResolveEncodeParams(width, height, effFps, out br, out level, out useBt709);
             var dir = Path.GetDirectoryName(input);
             var baseName = Path.GetFileNameWithoutExtension(input);
             var ext = Path.GetExtension(input) ?? "";
@@ -537,17 +781,26 @@ namespace LiveTool.Core
 
             var sb = new StringBuilder();
             sb.Append("-hide_banner -nostdin -y -loglevel error -i ").Append(ProcessUtil.Quote(input));
-            if (addSilence) sb.Append(" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100");
-            sb.Append(" -map 0:V:0 ").Append(addSilence ? "-map 1:a:0 -shortest" : "-map 0:a:0 -af \"aresample=44100:async=1:first_pts=0,apad\" -shortest");
+            if (addSilence) sb.AppendFormat(CultureInfo.InvariantCulture, " -f lavfi -i anullsrc=channel_layout=stereo:sample_rate={0}", sr);
+            sb.Append(" -map 0:V:0 ").Append(addSilence
+                ? "-map 1:a:0 -shortest"
+                : string.Format(CultureInfo.InvariantCulture, "-map 0:a:0 -af \"aresample={0}:async=1:first_pts=0,apad\" -shortest", sr));
+
+            string colorScaleOpts = useBt709
+                ? "flags=lanczos:out_color_matrix=bt709:out_range=tv"
+                : "flags=lanczos:out_range=tv";
             sb.AppendFormat(CultureInfo.InvariantCulture,
-                " -vf \"scale={0}:{1}:force_original_aspect_ratio=decrease,pad={0}:{1}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={2}\"", width, height, ifps);
-            var level = height > 1080 ? "5.1" : (ifps > 40 ? "4.2" : "4.1");
+                " -vf \"scale={0}:{1}:force_original_aspect_ratio=decrease:{3},pad={0}:{1}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={2}\"",
+                width, height, fpsExpr, colorScaleOpts);
+
+            int keyintMin = Math.Max(1, gopFrames / 2);
             sb.AppendFormat(CultureInfo.InvariantCulture,
-                " -c:v libx264 -preset veryfast -profile:v high -level:v {3} -bf 2 -fps_mode cfr -pix_fmt yuv420p -g {0} -keyint_min {0} -sc_threshold 0 -b:v {1}k -maxrate {1}k -bufsize {2}k -x264-params nal-hrd=cbr:force-cfr=1:open-gop=0",
-                ifps * 2, br, br * 2, level);
-            if (height >= 720)
+                " -c:v libx264 -preset veryfast -profile:v high -level:v {3} -bf 2 -fps_mode cfr -pix_fmt yuv420p -g {0} -keyint_min {4} -sc_threshold 0 -force_key_frames \"expr:gte(t,n_forced*2)\" -b:v {1}k -maxrate {1}k -bufsize {2}k -x264-params nal-hrd=cbr:force-cfr=1:open-gop=0 -video_track_timescale 90000 -color_range tv",
+                gopFrames, br, br * 2, level, keyintMin);
+            if (useBt709)
                 sb.Append(" -colorspace bt709 -color_primaries bt709 -color_trc bt709");
-            sb.Append(" -c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart -threads 2 -progress pipe:1 -nostats ");
+            sb.AppendFormat(CultureInfo.InvariantCulture,
+                " -c:a aac -b:a 192k -ar {0} -ac 2 -movflags +faststart -threads 2 -progress pipe:1 -nostats ", sr);
             sb.Append(ProcessUtil.Quote(tmp));
 
             var psi = new ProcessStartInfo(ffmpeg, sb.ToString())

@@ -14,6 +14,8 @@ namespace LiveTool.Manager
         readonly StreamPopupForm _f;
         readonly Panel _pagesHost;
         readonly Panel _lockBanner;
+        readonly Label _streamNameLabel;
+        readonly FluentButton _renameBtn;
         readonly List<NavItem> _nav = new List<NavItem>();
         readonly List<Control> _pages = new List<Control>();
         readonly Timer _logTimer;
@@ -50,12 +52,45 @@ namespace LiveTool.Manager
             navHost.Controls.Add(navBottom);
 
             var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
+            var headerBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Window };
+            headerBar.Paint += (s, e) => { using (var p = new Pen(Theme.CardBorder)) e.Graphics.DrawLine(p, 0, headerBar.Height - 1, headerBar.Width, headerBar.Height - 1); };
+            var initName = string.IsNullOrEmpty(f.Cfg.Name) ? f.P.Name : f.Cfg.Name;
+            _streamNameLabel = new Label
+            {
+                Text = initName,
+                Font = Theme.Subtitle,
+                ForeColor = Theme.Text,
+                BackColor = Theme.Window,
+                AutoSize = false,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false
+            };
+            _renameBtn = new FluentButton("Đổi tên...", ButtonKind.Secondary);
+            _renameBtn.Width = Math.Max(88, _renameBtn.Width);
+            _renameBtn.Click += (s, e) => _f.PromptRename(this);
+            UiKit.Hint(_renameBtn, "Đổi tên hiển thị của luồng bất kỳ lúc nào (kể cả khi đang phát, 0 ms gián đoạn).");
+            headerBar.Controls.Add(_streamNameLabel);
+            headerBar.Controls.Add(_renameBtn);
+            headerBar.Layout += (s, e) =>
+            {
+                int leftPad = Theme.Scale(headerBar, 18);
+                int rightPad = Theme.Scale(headerBar, 18);
+                int gap = Theme.Scale(headerBar, 10);
+                int rw = _renameBtn.Width;
+                int rh = _renameBtn.Height;
+                int rx = Math.Max(leftPad + Theme.Scale(headerBar, 60), headerBar.ClientSize.Width - rightPad - rw);
+                int ry = Math.Max(0, (headerBar.ClientSize.Height - rh) / 2);
+                _renameBtn.SetBounds(rx, ry, rw, rh);
+                _streamNameLabel.SetBounds(leftPad, 0, Math.Max(Theme.Scale(headerBar, 60), rx - leftPad - gap), headerBar.ClientSize.Height);
+            };
+
             _pagesHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Window };
             _lockBanner = new Panel { Dock = DockStyle.Top, Height = 36, BackColor = Theme.WarnBack, Padding = new Padding(18, 0, 18, 0), Visible = false };
             _lockBanner.Paint += (s, e) => { using (var p = new Pen(Theme.WarnBorder)) e.Graphics.DrawLine(p, 0, _lockBanner.Height - 1, _lockBanner.Width, _lockBanner.Height - 1); };
             var lockLbl = new Label
             {
-                Text = "Luồng đang hoạt động — đã khoá chỉnh sửa Video, Lịch phát và Stream key. Bấm Dừng ở pop-up để chỉnh sửa.",
+                Text = "Luồng đang hoạt động — đã khoá chỉnh sửa Video, Lịch phát và Stream key (vẫn đổi tên luồng được). Bấm Dừng ở pop-up để sửa cấu hình phát.",
                 Font = Theme.SmallBold,
                 ForeColor = Theme.Text,
                 BackColor = Theme.WarnBack,
@@ -67,6 +102,7 @@ namespace LiveTool.Manager
             _lockBanner.Controls.Add(lockLbl);
             content.Controls.Add(_pagesHost);
             content.Controls.Add(_lockBanner);
+            content.Controls.Add(headerBar);
 
             Controls.Add(content);
             Controls.Add(navHost);
@@ -110,8 +146,15 @@ namespace LiveTool.Manager
             if (idx == _logPage) RefreshLogs(true);
         }
 
+        internal string HeaderNameText { get { return _streamNameLabel != null ? _streamNameLabel.Text : ""; } }
+
         public void RefreshStatus(bool alive)
         {
+            var displayName = string.IsNullOrEmpty(_f.Cfg.Name) ? _f.P.Name : _f.Cfg.Name;
+            var detTitle = displayName + " · Chi tiết";
+            if (Text != detTitle) Text = detTitle;
+            if (_streamNameLabel != null && _streamNameLabel.Text != displayName) _streamNameLabel.Text = displayName;
+
             bool locked = alive || _f.Cfg.RunMode != RunModes.Stopped;
             IsLocked = locked;
             if (_lockBanner != null && _lockBanner.Visible != locked) _lockBanner.Visible = locked;

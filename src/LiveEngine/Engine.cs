@@ -154,6 +154,8 @@ namespace LiveTool.Engine
                 SetState(StreamStates.Stopped, "Đã dừng");
                 _st.ScheduleText = "";
                 _st.EnginePid = 0;
+                _useBackupServer = false;
+                _st.UsingBackupServer = false;
                 WriteStatus(true);
                 return false;
             }
@@ -173,6 +175,8 @@ namespace LiveTool.Engine
                 _st.ScheduleText = "";
                 _st.RunMode = RunModes.Stopped;
                 _st.EnginePid = 0;
+                _useBackupServer = false;
+                _st.UsingBackupServer = false;
                 WriteStatus(true);
                 return false;
             }
@@ -186,6 +190,8 @@ namespace LiveTool.Engine
             {
                 if (_ff != null) StopFfmpeg("Chưa tới giờ bắt đầu");
                 ResetBackoff();
+                _useBackupServer = false;
+                _st.UsingBackupServer = false;
                 _st.RetryInSec = 0;
                 SetState(StreamStates.Waiting, "Chờ giờ bắt đầu");
             }
@@ -271,6 +277,7 @@ namespace LiveTool.Engine
                         else if (_st.State != StreamStates.Error) SetState(StreamStates.Reconnecting, "Đang kết nối lại");
                     }
                 }
+                _st.UsingBackupServer = _useBackupServer;
             }
 
             if (_ff == null)
@@ -322,6 +329,7 @@ namespace LiveTool.Engine
                 {
                     _useBackupServer = false;
                     _consecutiveFails = 0;
+                    _st.UsingBackupServer = false;
                 }
                 bool machineScope = false;
                 try { machineScope = RootSettings.Load(_p.DataDir).UseServiceMode; } catch { }
@@ -448,6 +456,17 @@ namespace LiveTool.Engine
             return null;
         }
 
+        internal static bool ApplyBackupFailover(string server, ref int consecutiveFails, ref bool useBackupServer)
+        {
+            if (consecutiveFails >= 3 && BackupServerFor(server) != null)
+            {
+                useBackupServer = !useBackupServer;
+                consecutiveFails = 0;
+                return true;
+            }
+            return false;
+        }
+
         public static string FormatRtmpUrl(string server, string key)
         {
             var raw = (server ?? "").Trim();
@@ -560,12 +579,8 @@ namespace LiveTool.Engine
             _nextRetryMs = nowMono + delay * 1000L;
             _st.RestartCount++;
 
-            if (_consecutiveFails >= 3 && BackupServerFor(_cfg.Server) != null)
-            {
-                _useBackupServer = !_useBackupServer;
-                _consecutiveFails = 0;
+            if (ApplyBackupFailover(_cfg.Server, ref _consecutiveFails, ref _useBackupServer))
                 _log.Warn("Kết nối thất bại 3 lần liên tiếp, chuyển sang máy chủ " + (_useBackupServer ? "dự phòng YouTube (?backup=1)." : "chính YouTube."));
-            }
 
             var msg = reason ?? ("ffmpeg dừng (mã " + code + ")" + (string.IsNullOrEmpty(last) ? "" : ": " + last));
             _st.LastError = ClassifyError(msg, tail, everStreamed);

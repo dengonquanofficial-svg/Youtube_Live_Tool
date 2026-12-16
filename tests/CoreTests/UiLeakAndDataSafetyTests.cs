@@ -1289,5 +1289,325 @@ namespace LiveTool.Tests
                 for (int i = 0; i < 30 && ProcessUtil.IsEngineRunning(sp); i++) Thread.Sleep(250);
             }
         }
+
+        public static void LiveRename_UpdatesAllViews_Without_Stopping_Engine(TestContext ctx)
+        {
+            var isoApp = ctx.AppDir;
+            var isoData = Path.Combine(ctx.Root, "live_rename_data");
+            Directory.CreateDirectory(RootPaths.StreamsDirOf(isoData));
+            Directory.CreateDirectory(RootPaths.LogsDirOf(isoData));
+            var rs = RootSettings.Load(isoData);
+            rs.ShortcutAsked = true;
+            rs.Save(isoData);
+
+            var spOther = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "OtherStream"), isoApp);
+            spOther.EnsureDirs();
+            var cfgOther = new StreamConfig { Name = "Kenh Khac", RunMode = RunModes.Stopped, Server = "demo" };
+            cfgOther.SetStreamKey("OTHER-KEY-1111");
+            cfgOther.Save(spOther);
+
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "RenameTarget"), isoApp);
+            sp.EnsureDirs();
+            var srcVid = Path.Combine(ctx.Root, "media_probe", "valid.mp4");
+            File.Copy(srcVid, sp.VideoPath("vid1.mp4"), true);
+
+            var cfg = new StreamConfig { Name = "RenameTarget", RunMode = RunModes.Running, Server = "demo" };
+            cfg.SetStreamKey("RENAME-KEY-2040");
+            cfg.Videos.Add(new VideoItem { File = "vid1.mp4", DurationSec = 2.0, Ok = true });
+            cfg.Save(sp);
+
+            MainForm mf = null;
+            try
+            {
+                string err;
+                Assert.True(ProcessUtil.StartEngine(sp, out err), err);
+                int origEnginePid = 0, origFfmpegPid = 0;
+                for (int i = 0; i < 24; i++)
+                {
+                    Thread.Sleep(500);
+                    var st = JsonFile.Read(sp.StatusFile, StreamStatus.FromDict);
+                    if (st != null && st.State == StreamStates.Live && st.EnginePid > 0 && st.FfmpegPid > 0)
+                    {
+                        origEnginePid = st.EnginePid;
+                        origFfmpegPid = st.FfmpegPid;
+                        break;
+                    }
+                }
+                Assert.True(origEnginePid > 0 && origFfmpegPid > 0, "Stream must reach Live before rename");
+
+                mf = new MainForm(isoApp, isoData);
+                mf.ShowInTaskbar = false;
+                mf.StartPosition = FormStartPosition.Manual;
+                mf.Location = new Point(-3200, -3200);
+                mf.Show();
+                for (int i = 0; i < 60 && mf.OpenPopupCount == 0; i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(50);
+                }
+
+                var pf = mf.OpenPopup(sp);
+                Assert.NotNull(pf);
+                pf.OpenDetails(0);
+                Application.DoEvents();
+
+                var det = Application.OpenForms.OfType<DetailsForm>().FirstOrDefault();
+                Assert.NotNull(det, "DetailsForm must open");
+                Assert.True(det.IsLocked, "DetailsForm must lock stream settings while running");
+                var renameBtn = WalkControls(det).OfType<FluentButton>().FirstOrDefault(b => b.Text == "Đổi tên...");
+                Assert.NotNull(renameBtn, "Rename button must exist in DetailsForm header");
+                Assert.True(renameBtn.Enabled, "Rename button must remain ENABLED even while stream is running");
+
+                // Từ chối tên rỗng, ký tự điều khiển và tên trùng với luồng khác.
+                string renameErr;
+                Assert.False(pf.RenameStream("   ", out renameErr));
+                Assert.False(pf.RenameStream("Ten\nLoi", out renameErr));
+                Assert.False(pf.RenameStream("Kenh Khac", out renameErr));
+
+                // Đổi tên trực tiếp khi đang live -> 0 ms gián đoạn, thư mục P.Dir giữ nguyên.
+                const string newName = "Kenh Live Moi 24-7";
+                Assert.True(pf.RenameStream(newName, out renameErr), renameErr);
+                mf.RefreshAllAsync();
+                for (int i = 0; i < 40; i++)
+                {
+                    Application.DoEvents();
+                    if (mf.TableControl.GetRowDisplayName(sp.Dir) == newName) break;
+                    Thread.Sleep(50);
+                }
+
+                Assert.Equal(newName, StreamConfig.Load(sp).Name);
+                Assert.True(Directory.Exists(sp.Dir), "Stream folder path must NEVER change during live rename");
+                Assert.Equal("RenameTarget", sp.Name);
+                Assert.Equal(newName, pf.DisplayNameText);
+                Assert.Contains(pf.Text, newName);
+                Assert.Equal(newName, det.HeaderNameText);
+                Assert.Equal(newName + " · Chi tiết", det.Text);
+                Assert.Equal(newName, mf.TableControl.GetRowDisplayName(sp.Dir));
+
+                using (var ep = Process.GetProcessById(origEnginePid)) Assert.False(ep.HasExited, "LiveEngine must stay alive across rename");
+                using (var fp = Process.GetProcessById(origFfmpegPid)) Assert.False(fp.HasExited, "ffmpeg must stay alive across rename");
+                Thread.Sleep(600);
+                var afterSt = JsonFile.Read(sp.StatusFile, StreamStatus.FromDict);
+                Assert.NotNull(afterSt);
+                Assert.Equal(origEnginePid, afterSt.EnginePid);
+                Assert.Equal(origFfmpegPid, afterSt.FfmpegPid);
+            }
+            finally
+            {
+                cfg.RunMode = RunModes.Stopped;
+                cfg.Save(sp);
+                for (int i = 0; i < 30 && ProcessUtil.IsEngineRunning(sp); i++) Thread.Sleep(250);
+                if (mf != null && !mf.IsDisposed) mf.CloseSilently();
+            }
+        }
+
+        public static void Schedule_YoutubeGuidance_Dynamic_And_Rejects_Past_Start(TestContext ctx)
+        {
+            var isoApp = ctx.AppDir;
+            var isoData = Path.Combine(ctx.Root, "sched_guide_data");
+            Directory.CreateDirectory(RootPaths.StreamsDirOf(isoData));
+            Directory.CreateDirectory(RootPaths.LogsDirOf(isoData));
+            RootSettings.Load(isoData).Save(isoData);
+
+            var futureDay = VnClock.NowDateTime.Date.AddDays(3);
+            using (var host = new Form())
+            {
+                var se = new ScheduleEditor(new ScheduleConfig { Kind = ScheduleConfig.KindAlways });
+                host.Controls.Add(se);
+                host.CreateControl();
+
+                // 1. Live xuyên 24/7
+                Assert.Contains(se.YoutubeGuidanceText, "BẬT Auto-start");
+                Assert.Contains(se.YoutubeGuidanceText, "TẮT Auto-stop");
+                Assert.Contains(se.YoutubeGuidanceText, "Normal latency");
+
+                // 2. Live có thời hạn
+                var checks = WalkControls(se).OfType<FlatCheck>().ToList();
+                var radios = WalkControls(se).OfType<FlatRadio>().ToList();
+                var boxes = WalkControls(se).OfType<DateTimeBox>().ToList();
+                var stopChk = checks[0];
+                var schedRadio = radios.First(r => r.Text.StartsWith("Lên lịch"));
+                var nowRadio = radios.First(r => r.Text == "Chạy ngay");
+
+                boxes[1].Value = futureDay.AddHours(20);
+                stopChk.Checked = true;
+                Assert.Contains(se.YoutubeGuidanceText, "BẬT Auto-start");
+                Assert.Contains(se.YoutubeGuidanceText, "BẬT Auto-stop");
+                Assert.Contains(se.YoutubeGuidanceText, "BẬT DVR");
+
+                // 3. Đặt lịch chạy xuyên
+                boxes[0].Value = futureDay.AddHours(9);
+                schedRadio.Checked = true;
+                stopChk.Checked = false;
+                Assert.Contains(se.YoutubeGuidanceText, "BẮT BUỘC BẬT Auto-start");
+                Assert.Contains(se.YoutubeGuidanceText, "BẮT BUỘC TẮT Auto-stop");
+                Assert.Contains(se.YoutubeGuidanceText, "TẮT DVR");
+
+                // 4. Đặt lịch có thời hạn
+                stopChk.Checked = true;
+                Assert.Contains(se.YoutubeGuidanceText, "BẮT BUỘC BẬT Auto-start");
+                Assert.Contains(se.YoutubeGuidanceText, "BẬT Auto-stop");
+                Assert.Contains(se.YoutubeGuidanceText, "BẬT DVR");
+
+                // 5. ValidateForEdit chặn OnceStart <= now
+                boxes[0].Value = VnClock.NowDateTime.AddHours(-1);
+                var errs = new List<string>();
+                se.Read(errs);
+                Assert.True(errs.Count > 0, "ScheduleEditor.Read must reject OnceStart in the past");
+                nowRadio.Checked = true;
+            }
+
+            // 6. Kiểm tra trực tiếp ScheduleConfig.ValidateForEdit vs Validate/IsActive
+            var now = VnClock.Now;
+            var pastStartCfg = new ScheduleConfig
+            {
+                Kind = ScheduleConfig.KindOnce,
+                OnceStart = ScheduleConfig.FormatDate(now.AddHours(-1)),
+                OnceEnd = ScheduleConfig.FormatDate(now.AddHours(4))
+            };
+            Assert.True(pastStartCfg.ValidateForEdit(now).Count > 0, "ValidateForEdit must fail when OnceStart <= now");
+            Assert.Equal(0, pastStartCfg.Validate(now).Count, "Runtime Validate must keep existing started schedule valid");
+            Assert.True(pastStartCfg.IsActive(now), "Started scheduled stream past start time must stay active");
+
+            // 7. Tooltip trên AddStreamDialog, KeyPage, GlobalSettingsForm
+            using (var add = new AddStreamDialog(isoApp, isoData))
+            {
+                add.CreateControl();
+                var keyInput = WalkControls(add).OfType<InputBox>().First(ib => ib.Password);
+                Assert.Contains(UiKit.GetHint(keyInput), "Stream Key riêng");
+            }
+
+            var sp = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "HintStream"), isoApp);
+            sp.EnsureDirs();
+            var cfg = new StreamConfig { Name = "HintStream", Server = StreamConfig.DefaultServer };
+            cfg.Save(sp);
+            using (var pf = new StreamPopupForm(sp, cfg, -1, null))
+            using (var kp = new KeyPage(pf))
+            using (var host2 = new Form())
+            {
+                host2.Controls.Add(kp);
+                host2.CreateControl();
+                var keyInput = WalkControls(kp).OfType<InputBox>().First(ib => ib.Password);
+                Assert.Contains(UiKit.GetHint(keyInput), "Stream Key riêng");
+                var srvLbl = WalkControls(kp).OfType<WrapLabel>().First(w => w.Text.StartsWith("Máy chủ:"));
+                Assert.Contains(UiKit.GetHint(srvLbl), "?backup=1");
+            }
+
+            using (var gs = new GlobalSettingsForm(isoApp, isoData))
+            {
+                gs.CreateControl();
+                var serverBox = WalkControls(gs).OfType<SettingRow>().First(r => r.TitleLabel.Text == "Máy chủ RTMP");
+                Assert.Contains(UiKit.GetHint(serverBox.TitleLabel), "?backup=1");
+            }
+        }
+
+        public static void DuplicateStreamKey_Detected_And_DPAPI_InvalidToken_Reported(TestContext ctx)
+        {
+            var isoApp = ctx.AppDir;
+            var isoData = Path.Combine(ctx.Root, "dup_key_dpapi_data");
+            Directory.CreateDirectory(RootPaths.StreamsDirOf(isoData));
+            Directory.CreateDirectory(RootPaths.LogsDirOf(isoData));
+            RootSettings.Load(isoData).Save(isoData);
+
+            const string sharedKey = "abcd-1111-2222-efgh";
+            var sp1 = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "S1"), isoApp);
+            sp1.EnsureDirs();
+            var c1 = new StreamConfig { Name = "Kenh Mot", Server = "demo" };
+            c1.SetStreamKey(sharedKey);
+            c1.Save(sp1);
+
+            var sp2 = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(isoData), "S2"), isoApp);
+            sp2.EnsureDirs();
+            var c2 = new StreamConfig { Name = "Kenh Hai", Server = "demo" };
+            c2.SetStreamKey(sharedKey);
+            c2.Save(sp2);
+
+            Assert.Equal("Kenh Hai", StreamRepository.FindDuplicateKeyStream(isoApp, isoData, sharedKey, sp1.Dir));
+            Assert.Equal("Kenh Mot", StreamRepository.FindDuplicateKeyStream(isoApp, isoData, sharedKey, sp2.Dir));
+            var dupAny = StreamRepository.FindDuplicateKeyStream(isoApp, isoData, sharedKey, null);
+            Assert.NotNull(dupAny);
+            Assert.False(dupAny.Contains(sharedKey), "Duplicate key warning name must never reveal raw key");
+            Assert.Null(StreamRepository.FindDuplicateKeyStream(isoApp, isoData, "unique-key-9999", sp1.Dir));
+
+            // Token Google Drive hỏng DPAPI -> không báo Connected ảo
+            var rs = RootSettings.Load(isoData);
+            rs.GoogleClientId = "demo-client-id";
+            rs.GoogleClientSecretProtected = Secret.Protect("demo-client-secret");
+            rs.GoogleRefreshTokenProtected = "v3u:invalid-dpapi-cipher";
+            rs.GoogleConnectedAt = "01/01/2026";
+            rs.Save(isoData);
+
+            var loadedBad = RootSettings.Load(isoData);
+            Assert.True(loadedBad.GoogleHasStoredToken);
+            Assert.False(loadedBad.GoogleConnected, "Corrupted DPAPI token must NOT report GoogleConnected == true");
+            Assert.True(loadedBad.GoogleTokenCorrupted, "GoogleTokenCorrupted must detect invalid DPAPI ciphertext");
+
+            using (var gsBad = new GlobalSettingsForm(isoApp, isoData))
+            {
+                gsBad.CreateControl();
+                Assert.Contains(gsBad.DriveStateText, "Không giải mã được");
+            }
+
+            // Token hợp lệ -> GoogleConnected == true
+            rs.GoogleRefreshTokenProtected = Secret.Protect("valid-refresh-token-123");
+            rs.Save(isoData);
+            var loadedGood = RootSettings.Load(isoData);
+            Assert.True(loadedGood.GoogleConnected);
+            Assert.False(loadedGood.GoogleTokenCorrupted);
+
+            using (var gsGood = new GlobalSettingsForm(isoApp, isoData))
+            {
+                gsGood.CreateControl();
+                Assert.Contains(gsGood.DriveStateText, "✓ Đã kết nối");
+            }
+        }
+
+        public static void ValidateName_Blocks_Duplicate_Renamed_DisplayName(TestContext ctx)
+        {
+            var dataDir = Path.Combine(ctx.Root, "validate_rename_dup");
+            Directory.CreateDirectory(RootPaths.StreamsDirOf(dataDir));
+            Directory.CreateDirectory(RootPaths.LogsDirOf(dataDir));
+
+            const string keyA3 = "test-key-a3-5678";
+            var sp1 = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(dataDir), "Kenh1"), ctx.AppDir);
+            sp1.EnsureDirs();
+            var cfg1 = new StreamConfig { Name = "Kenh1", Server = "demo" };
+            cfg1.SetStreamKey(keyA3);
+            cfg1.Save(sp1);
+
+            string err;
+            Assert.True(StreamProvisioner.RenameStreamDisplayName(sp1, "Kenh2", out err), "Live rename should succeed: " + err);
+            Assert.True(Directory.Exists(sp1.Dir), "Original folder Kenh1 must remain intact");
+            Assert.Equal("Kenh2", StreamConfig.Load(sp1).Name);
+
+            // Tạo thư mục nháp có tên staging Prefix để kiểm chứng ScanConfigs bỏ qua nó.
+            var staging = new StreamPaths(Path.Combine(RootPaths.StreamsDirOf(dataDir), StreamProvisioner.StagingPrefix + "tmp1"), ctx.AppDir);
+            staging.EnsureDirs();
+            var stagingCfg = new StreamConfig { Name = "StagingName", Server = "demo" };
+            stagingCfg.SetStreamKey("other-key-9999");
+            stagingCfg.Save(staging);
+
+            var dupErrExact = StreamProvisioner.ValidateName(dataDir, "Kenh2");
+            Assert.NotNull(dupErrExact, "ValidateName must block duplicate live-renamed display name");
+            Assert.Contains(dupErrExact, "Kenh2");
+
+            var dupErrCase = StreamProvisioner.ValidateName(dataDir, "kenh2");
+            Assert.NotNull(dupErrCase, "ValidateName must block duplicate display name case-insensitively");
+
+            var dupErrFolder = StreamProvisioner.ValidateName(dataDir, "Kenh1");
+            Assert.NotNull(dupErrFolder, "ValidateName must still block existing folder name");
+
+            Assert.Null(StreamProvisioner.ValidateName(dataDir, "StagingName"), "Staging folders must be ignored by ScanConfigs");
+            Assert.Null(StreamProvisioner.ValidateName(dataDir, "Kenh3"), "Unused stream name must pass ValidateName");
+
+            var headers = StreamRepository.ScanConfigs(dataDir);
+            Assert.Equal(1, headers.Count, "ScanConfigs must skip staging folder");
+            Assert.Equal("Kenh1", headers[0].FolderName);
+            Assert.Equal("Kenh2", headers[0].Config.Name);
+
+            // Đảm bảo kiểm tra trùng key & trùng tên hiển thị hoạt động không cần appDir hay ffmpeg/status.json
+            Assert.Equal("Kenh2", StreamRepository.FindDuplicateKeyStream(null, dataDir, keyA3, null));
+            Assert.NotNull(StreamProvisioner.ValidateDisplayName(null, dataDir, null, "Kenh2"));
+        }
     }
 }

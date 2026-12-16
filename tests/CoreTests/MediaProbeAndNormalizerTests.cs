@@ -300,5 +300,290 @@ namespace LiveTool.Tests
             }
             finally { VideoRules.Current = prev; }
         }
+
+        public static void Normalizer_ColorMatrix_Timescale90k_And_48kHz_Match(TestContext ctx)
+        {
+            var dir = Path.Combine(ctx.Root, "norm_48k_2997");
+            Directory.CreateDirectory(dir);
+            var ff = ctx.FfmpegExe;
+
+            var v0 = Path.Combine(dir, "clip0_720p_2997_48k.mp4");
+            var v1 = Path.Combine(dir, "clip1_360p_25_mp3_full.mp4");
+
+            // Clip đầu: 720p 29.97fps AAC 48kHz nhưng tbn=15360, profile Main, chưa gắn bt709/tv
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=1280x720:r=30000/1001:d=2.0 -f lavfi -i sine=f=440:r=48000:d=2.0 -c:v libx264 -preset ultrafast -profile:v main -pix_fmt yuv420p -g 60 -video_track_timescale 15360 -c:a aac -ar 48000 -ac 2 " + ProcessUtil.Quote(v0));
+            // Clip hai: 360p 25fps yuvj420p full-range, Baseline, tbn=12800, MP3 44.1kHz
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=640x360:r=25:d=2.0 -f lavfi -i sine=f=660:r=44100:d=2.0 -vf format=yuvj420p -c:v libx264 -preset ultrafast -profile:v baseline -pix_fmt yuvj420p -g 50 -video_track_timescale 12800 -c:a libmp3lame -ar 44100 -ac 2 " + ProcessUtil.Quote(v1));
+
+            var prev = VideoRules.Current;
+            try
+            {
+                VideoRules.Current = new VideoRules { MaxKeyframeSec = 4 };
+                var p0 = MediaProbe.Probe(ff, v0, null);
+                int w, h, sr; double fps;
+                Normalizer.ResolveTargetSpec(p0, out w, out h, out fps, out sr);
+                Assert.Equal(1280, w);
+                Assert.Equal(720, h);
+                Assert.Equal(48000, sr);
+                Assert.True(Math.Abs(fps - 29.97) < 0.05, "Expected ~29.97 fps, got " + fps);
+                Assert.False(Normalizer.MatchesNormalizedSpec(p0, w, h, fps, sr),
+                    "Unnormalized Main-profile 15360-tbn video0 must also be picked up to unify playlist");
+
+                string err;
+                var n0 = Normalizer.Run(ff, v0, w, h, fps, sr, null, CancellationToken.None, out err);
+                Assert.NotNull(n0, "Normalize clip0 failed: " + err);
+                var n1 = Normalizer.Run(ff, v1, w, h, fps, sr, null, CancellationToken.None, out err);
+                Assert.NotNull(n1, "Normalize clip1 failed: " + err);
+
+                var r0 = MediaProbe.Probe(ff, n0, null);
+                var r1 = MediaProbe.Probe(ff, n1, r0);
+
+                Assert.True(r0.Ok, "Normalized clip0 must be Ok: " + string.Join("; ", r0.Issues.ToArray()));
+                Assert.True(r1.Ok, "Normalized clip1 must match clip0 100%: " + string.Join("; ", r1.Issues.ToArray()));
+                Assert.Equal(r0.Signature, r1.Signature, "Normalized playlist signatures must match 100%");
+                Assert.Equal(90000, r0.Timescale);
+                Assert.Equal(90000, r1.Timescale);
+                Assert.Equal("bt709", r0.ColorSpace);
+                Assert.Equal("tv", r0.ColorRange);
+                Assert.Equal("bt709", r1.ColorSpace);
+                Assert.Equal("tv", r1.ColorRange);
+                Assert.False(r0.IsFullRange || r1.IsFullRange);
+                Assert.Equal(48000, r0.SampleRate);
+                Assert.Equal(48000, r1.SampleRate);
+                Assert.True(Math.Abs(r0.Fps - 29.97) <= 0.05 && Math.Abs(r1.Fps - 29.97) <= 0.05, "Expected 29.97 fps output");
+                Assert.True(r0.MaxKeyframeGapSec <= 2.2 && r1.MaxKeyframeGapSec <= 2.2, "Expected <= 2s keyframe interval");
+                Assert.True(Normalizer.MatchesNormalizedSpec(r0, w, h, fps, sr));
+
+                int code;
+                var infoOut = MediaProbe.RunCaptureStderr(ff, "-hide_banner -nostdin -i " + ProcessUtil.Quote(n0), 10000, out code);
+                Assert.Contains(infoOut, "Audio: aac");
+            }
+            finally { VideoRules.Current = prev; }
+        }
+
+        public static void Probe_Detects_TbnMismatch_OddRes_HighFps_And_FullRange(TestContext ctx)
+        {
+            var dir = Path.Combine(ctx.Root, "probe_v204");
+            Directory.CreateDirectory(dir);
+            var ff = ctx.FfmpegExe;
+
+            var tbn90 = Path.Combine(dir, "tbn90.mp4");
+            var tbn15 = Path.Combine(dir, "tbn15.mp4");
+            var fps75 = Path.Combine(dir, "fps75.mp4");
+            var fullMp4 = Path.Combine(dir, "fullrange.mp4");
+
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=640x360:r=30:d=2 -f lavfi -i sine=f=440:r=44100:d=2 -c:v libx264 -preset ultrafast -profile:v high -pix_fmt yuv420p -g 60 -video_track_timescale 90000 -c:a aac -ar 44100 -ac 2 " + ProcessUtil.Quote(tbn90));
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=640x360:r=30:d=2 -f lavfi -i sine=f=440:r=44100:d=2 -c:v libx264 -preset ultrafast -profile:v high -pix_fmt yuv420p -g 60 -video_track_timescale 15360 -c:a aac -ar 44100 -ac 2 " + ProcessUtil.Quote(tbn15));
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=320x240:r=75:d=2 -f lavfi -i sine=f=440:r=44100:d=2 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 150 -c:a aac -ar 44100 -ac 2 " + ProcessUtil.Quote(fps75));
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i sine=f=440:r=44100:d=2 -vf format=yuvj420p -c:v libx264 -preset ultrafast -pix_fmt yuvj420p -g 60 -c:a aac -ar 44100 -ac 2 " + ProcessUtil.Quote(fullMp4));
+
+            var prev = VideoRules.Current;
+            try
+            {
+                VideoRules.Current = new VideoRules { MaxKeyframeSec = 0 };
+
+                var r90 = MediaProbe.Probe(ff, tbn90, null);
+                var r15 = MediaProbe.Probe(ff, tbn15, r90);
+                Assert.Equal(90000, r90.Timescale);
+                Assert.Equal(15360, r15.Timescale);
+                Assert.True(r90.Signature != r15.Signature, "Different timescale must yield different Signature");
+                Assert.False(r15.Ok, "Different timescale vs clip0 must warn in playlist check");
+
+                var r75 = MediaProbe.Probe(ff, fps75, null);
+                Assert.True(r75.Fps > 60 && !r75.Ok, "Expected FPS > 60 warning; Fps=" + r75.Fps + " Ok=" + r75.Ok);
+                Assert.True(r75.Issues.Any(s => s.Contains("60 fps")), "Must warn FPS > 60: " + string.Join("; ", r75.Issues.ToArray()));
+
+                var rFull = MediaProbe.Probe(ff, fullMp4, null);
+                Assert.True(rFull.IsFullRange && !rFull.Ok, "Must flag yuvj420p full-range video");
+                Assert.True(rFull.Issues.Any(s => s.IndexOf("full-range", StringComparison.OrdinalIgnoreCase) >= 0));
+
+                // Kiểm tra độ phân giải lẻ, > 4K, HDR bt2020 và bitrate vượt ngưỡng (>40 Mbps ở >1080p, >15 Mbps ở <=1080p)
+                var syn = new ProbeResult();
+                MediaProbe.ParseProbeOutput(
+                    "  Duration: 00:00:10.00, start: 0.000000, bitrate: 45500 kb/s\n" +
+                    "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, bt2020nc/bt2020/smpte2084), 5121x2881, 45000 kb/s, 30 fps, 30 tbr, 90k tbn\n" +
+                    "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", syn);
+                MediaProbe.EvaluateRules(syn, null, VideoRules.Current);
+                Assert.True(syn.IsHdrOrWideGamut, "Must detect HDR/BT.2020");
+                Assert.Equal(45000, syn.VideoBitrateKbps);
+                Assert.True(syn.Issues.Any(s => s.Contains("cạnh lẻ")), "Missing odd resolution warning");
+                Assert.True(syn.Issues.Any(s => s.Contains("4K")), "Missing >4K warning");
+                Assert.True(syn.Issues.Any(s => s.Contains("HDR/BT.2020")), "Missing HDR/BT.2020 warning");
+                Assert.True(syn.Issues.Any(s => s.Contains("Bitrate nguồn cao")), "Missing >40Mbps 4K high bitrate warning");
+
+                var syn1080 = new ProbeResult();
+                MediaProbe.ParseProbeOutput(
+                    "  Duration: 00:00:10.00, start: 0.000000, bitrate: 18500 kb/s\n" +
+                    "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, bt709), 1920x1080, 18000 kb/s, 30 fps, 30 tbr, 90k tbn\n" +
+                    "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", syn1080);
+                MediaProbe.EvaluateRules(syn1080, null, VideoRules.Current);
+                Assert.True(syn1080.Issues.Any(s => s.Contains("Bitrate nguồn cao")), "Missing >15Mbps 1080p high bitrate warning");
+            }
+            finally { VideoRules.Current = prev; }
+        }
+
+        public static void Normalizer_Playlist3Videos_SinglePass_CollectsAllTargets(TestContext ctx)
+        {
+            var dir = Path.Combine(ctx.Root, "norm_playlist3");
+            Directory.CreateDirectory(dir);
+            var ff = ctx.FfmpegExe;
+
+            var f0 = Path.Combine(dir, "v0.mp4");
+            var f1 = Path.Combine(dir, "v1.mp4");
+            var f2 = Path.Combine(dir, "v2.mp4");
+            var f3 = Path.Combine(dir, "v3_bad.mp4");
+
+            // v0 & v1 khớp chữ ký gốc (720p Main 15360 tbn), nhưng đều chưa đạt MatchesNormalizedSpec (High, 90k tbn, bt709/tv).
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=1280x720:r=30:d=1.5 -f lavfi -i sine=f=440:r=48000:d=1.5 -c:v libx264 -preset ultrafast -profile:v main -pix_fmt yuv420p -g 60 -video_track_timescale 15360 -c:a aac -ar 48000 -ac 2 " + ProcessUtil.Quote(f0));
+            File.Copy(f0, f1, true);
+            // v2 lệch chuẩn hoàn toàn (360p Baseline 25fps MP3 44.1kHz).
+            RunFf(ff, "-hide_banner -loglevel error -y -f lavfi -i testsrc2=s=640x360:r=25:d=1.5 -f lavfi -i sine=f=660:r=44100:d=1.5 -c:v libx264 -preset ultrafast -profile:v baseline -pix_fmt yuv420p -g 50 -video_track_timescale 12800 -c:a libmp3lame -ar 44100 -ac 2 " + ProcessUtil.Quote(f2));
+            File.Copy(f2, f3, true);
+
+            var prev = VideoRules.Current;
+            try
+            {
+                VideoRules.Current = new VideoRules { MaxKeyframeSec = 4 };
+                var p0 = MediaProbe.Probe(ff, f0, null);
+                var p1 = MediaProbe.Probe(ff, f1, p0);
+                var p2 = MediaProbe.Probe(ff, f2, p0);
+                Assert.True(p0.Ok, "v0 alone must initially look Ok");
+                Assert.True(p1.Ok, "v1 matching v0 initially must look Ok");
+                Assert.False(p2.Ok, "v2 mismatching v0 must fail Ok");
+
+                var items = new List<VideoItem>
+                {
+                    new VideoItem { File = "v0.mp4", DurationSec = p0.DurationSec, Info = p0.Short, Ok = p0.Ok },
+                    new VideoItem { File = "v1.mp4", DurationSec = p1.DurationSec, Info = p1.Short, Ok = p1.Ok },
+                    new VideoItem { File = "v2.mp4", DurationSec = p2.DurationSec, Info = p2.Short, Ok = p2.Ok }
+                };
+
+                int w, h, sr; double fps;
+                var targets = Normalizer.SelectPlaylistTargets(items, v => MediaProbe.Probe(ff, Path.Combine(dir, v.File), null), out w, out h, out fps, out sr);
+                Assert.Equal(3, targets.Count, "Single pass must collect v0, v1, AND v2 together");
+                Assert.Equal("v0.mp4", targets[0].File);
+                Assert.Equal("v1.mp4", targets[1].File);
+                Assert.Equal("v2.mp4", targets[2].File);
+                Assert.Equal(1280, w);
+                Assert.Equal(720, h);
+                Assert.Equal(48000, sr);
+
+                foreach (var t in targets)
+                {
+                    string err;
+                    var outPath = Normalizer.Run(ff, Path.Combine(dir, t.File), w, h, fps, sr, null, CancellationToken.None, out err);
+                    Assert.NotNull(outPath, "Normalize " + t.File + " failed: " + err);
+                    t.File = Path.GetFileName(outPath);
+                }
+
+                var r0 = MediaProbe.Probe(ff, Path.Combine(dir, items[0].File), null);
+                var r1 = MediaProbe.Probe(ff, Path.Combine(dir, items[1].File), r0);
+                var r2 = MediaProbe.Probe(ff, Path.Combine(dir, items[2].File), r0);
+                Assert.True(r0.Ok, "Normalized v0 must be Ok: " + string.Join("; ", r0.Issues.ToArray()));
+                Assert.True(r1.Ok, "Normalized v1 must match r0: " + string.Join("; ", r1.Issues.ToArray()));
+                Assert.True(r2.Ok, "Normalized v2 must match r0: " + string.Join("; ", r2.Issues.ToArray()));
+                Assert.Equal(r0.Signature, r1.Signature);
+                Assert.Equal(r0.Signature, r2.Signature);
+                Assert.Equal(90000, r0.Timescale);
+                Assert.Equal(90000, r1.Timescale);
+                Assert.Equal(90000, r2.Timescale);
+
+                // Khi 3 video đầu đã đạt NormalizedSpec và thêm 1 video lỗi, chỉ chọn đúng video lỗi mới.
+                items[0].Info = r0.Short; items[0].Ok = true;
+                items[1].Info = r1.Short; items[1].Ok = true;
+                items[2].Info = r2.Short; items[2].Ok = true;
+                var badItem = new VideoItem { File = "v3_bad.mp4", Info = p2.Short, Ok = false };
+                items.Add(badItem);
+
+                var targets2 = Normalizer.SelectPlaylistTargets(items, v => MediaProbe.Probe(ff, Path.Combine(dir, v.File), null), out w, out h, out fps, out sr);
+                Assert.Equal(1, targets2.Count, "Already-normalized v0/v1/v2 must not be re-encoded");
+                Assert.Equal("v3_bad.mp4", targets2[0].File);
+            }
+            finally { VideoRules.Current = prev; }
+        }
+
+        public static void Portrait_1080x1920_And_720x1280_Bitrate_Level_And_Threshold()
+        {
+            Assert.Equal(4500, Normalizer.BitrateFor(1080, 30));
+            Assert.Equal(6800, Normalizer.BitrateFor(1080, 60));
+            Assert.Equal(3000, Normalizer.BitrateFor(720, 30));
+            Assert.Equal(4500, Normalizer.BitrateFor(720, 60));
+
+            int br; string level; bool useBt709;
+            Normalizer.ResolveEncodeParams(1080, 1920, 30, out br, out level, out useBt709);
+            Assert.Equal(4500, br); Assert.Equal("4.1", level); Assert.True(useBt709);
+
+            Normalizer.ResolveEncodeParams(1080, 1920, 60, out br, out level, out useBt709);
+            Assert.Equal(6800, br); Assert.Equal("4.2", level); Assert.True(useBt709);
+
+            Normalizer.ResolveEncodeParams(720, 1280, 30, out br, out level, out useBt709);
+            Assert.Equal(3000, br); Assert.Equal("4.1", level); Assert.True(useBt709);
+
+            Normalizer.ResolveEncodeParams(720, 1280, 60, out br, out level, out useBt709);
+            Assert.Equal(4500, br); Assert.Equal("4.2", level); Assert.True(useBt709);
+
+            Normalizer.ResolveEncodeParams(480, 854, 30, out br, out level, out useBt709);
+            Assert.Equal(1500, br); Assert.Equal("4.1", level); Assert.False(useBt709);
+
+            Normalizer.ResolveEncodeParams(2160, 3840, 30, out br, out level, out useBt709);
+            Assert.Equal(18000, br); Assert.Equal("5.1", level); Assert.True(useBt709);
+
+            // Portrait SD 480x854 (shortSide < 720) không đòi hỏi bt709 trong MatchesNormalizedSpec
+            var rules = new VideoRules { MaxKeyframeSec = 0 };
+            var sdPortrait = new ProbeResult();
+            MediaProbe.ParseProbeOutput(
+                "  Duration: 00:00:10.00, start: 0.000000, bitrate: 1700 kb/s\n" +
+                "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, progressive), 480x854, 1500 kb/s, 30 fps, 30 tbr, 90k tbn\n" +
+                "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", sdPortrait);
+            MediaProbe.EvaluateRules(sdPortrait, null, rules);
+            Assert.True(sdPortrait.Ok, "480x854 portrait normalized clip should be Ok");
+            Assert.True(Normalizer.MatchesNormalizedSpec(sdPortrait, 480, 854, 30, 48000));
+
+            // 1080x1920 dùng ngưỡng 15 Mbps (không phải 40 Mbps của 4K)
+            var portrait1080High = new ProbeResult();
+            MediaProbe.ParseProbeOutput(
+                "  Duration: 00:00:10.00, start: 0.000000, bitrate: 18500 kb/s\n" +
+                "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, bt709), 1080x1920, 18000 kb/s, 30 fps, 30 tbr, 90k tbn\n" +
+                "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", portrait1080High);
+            MediaProbe.EvaluateRules(portrait1080High, null, rules);
+            Assert.True(portrait1080High.Issues.Any(s => s.Contains("Bitrate nguồn cao") && s.Contains("15.0 Mbps")),
+                "1080x1920 at 18000 kb/s must trigger 15.0 Mbps warning, got: " + string.Join("; ", portrait1080High.Issues.ToArray()));
+
+            var portrait1080Good = new ProbeResult();
+            MediaProbe.ParseProbeOutput(
+                "  Duration: 00:00:10.00, start: 0.000000, bitrate: 6200 kb/s\n" +
+                "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, bt709), 1080x1920, 6000 kb/s, 30 fps, 30 tbr, 90k tbn\n" +
+                "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", portrait1080Good);
+            MediaProbe.EvaluateRules(portrait1080Good, null, rules);
+            Assert.True(portrait1080Good.Ok, "1080x1920 at 6000 kb/s must pass Ok");
+
+            // 720x1280 dùng ngưỡng 15 Mbps
+            var portrait720High = new ProbeResult();
+            MediaProbe.ParseProbeOutput(
+                "  Duration: 00:00:10.00, start: 0.000000, bitrate: 16500 kb/s\n" +
+                "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, bt709), 720x1280, 16000 kb/s, 30 fps, 30 tbr, 90k tbn\n" +
+                "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", portrait720High);
+            MediaProbe.EvaluateRules(portrait720High, null, rules);
+            Assert.True(portrait720High.Issues.Any(s => s.Contains("Bitrate nguồn cao")), "720x1280 at 16000 kb/s must trigger high bitrate warning");
+
+            var portrait720Good = new ProbeResult();
+            MediaProbe.ParseProbeOutput(
+                "  Duration: 00:00:10.00, start: 0.000000, bitrate: 4700 kb/s\n" +
+                "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, bt709), 720x1280, 4500 kb/s, 60 fps, 60 tbr, 90k tbn\n" +
+                "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", portrait720Good);
+            MediaProbe.EvaluateRules(portrait720Good, null, rules);
+            Assert.True(portrait720Good.Ok, "720x1280 at 4500 kb/s 60fps must pass Ok");
+
+            // 1920x1080 có cờ xoay 90° (effective portrait 1080x1920) cũng áp dụng shortSide=1080
+            var rotatedHigh = new ProbeResult();
+            MediaProbe.ParseProbeOutput(
+                "  Duration: 00:00:10.00, start: 0.000000, bitrate: 18500 kb/s\n" +
+                "    Stream #0:0[0x1]: Video: h264 (High), yuv420p(tv, bt709), 1920x1080, 18000 kb/s, 30 fps, 30 tbr, 90k tbn\n" +
+                "    Side data:\n" +
+                "      displaymatrix: rotation of -90.00 degrees\n" +
+                "    Stream #0:1[0x2]: Audio: aac, 48000 Hz, stereo, fltp, 192 kb/s\n", rotatedHigh);
+            MediaProbe.EvaluateRules(rotatedHigh, null, rules);
+            Assert.True(rotatedHigh.Issues.Any(s => s.Contains("Bitrate nguồn cao")), "Rotated 1920x1080 at 18000 kb/s must warn");
+        }
     }
 }

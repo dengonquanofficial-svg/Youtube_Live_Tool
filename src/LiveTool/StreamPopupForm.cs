@@ -18,6 +18,7 @@ namespace LiveTool.Manager
     public sealed class StreamPopupForm : Form
     {
         const int SC_OPEN_MAIN = 0x1000;
+        const int SC_RENAME_STREAM = 0x1010;
 
         internal readonly StreamPaths P;
         internal StreamConfig Cfg;
@@ -50,6 +51,9 @@ namespace LiveTool.Manager
             Label lbl;
             return _m.TryGetValue(key, out lbl) ? lbl.Text : "";
         }
+
+        internal string DisplayNameText { get { return _name != null ? _name.Text : ""; } }
+        internal string StatusTooltipText { get { return UiKit.GetHint(_statusPill); } }
 
         protected override bool ShowWithoutActivation
         {
@@ -180,19 +184,18 @@ namespace LiveTool.Manager
         {
             base.OnHandleCreated(e);
             TaskbarHelper.SetWindowAppId(Handle, TaskbarHelper.StreamGroupAppId(P.DataDir), true);
-            if (_showMain != null)
+            try
             {
-                try
+                IntPtr sysMenu = Native.GetSystemMenu(Handle, false);
+                if (sysMenu != IntPtr.Zero)
                 {
-                    IntPtr sysMenu = Native.GetSystemMenu(Handle, false);
-                    if (sysMenu != IntPtr.Zero)
-                    {
-                        Native.AppendMenu(sysMenu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
+                    Native.AppendMenu(sysMenu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
+                    Native.AppendMenu(sysMenu, Native.MF_STRING, (UIntPtr)SC_RENAME_STREAM, "Đổi tên luồng...");
+                    if (_showMain != null)
                         Native.AppendMenu(sysMenu, Native.MF_STRING, (UIntPtr)SC_OPEN_MAIN, "Mở màn chính");
-                    }
                 }
-                catch { }
             }
+            catch { }
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
@@ -203,10 +206,19 @@ namespace LiveTool.Manager
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == Native.WM_SYSCOMMAND && _showMain != null && ((unchecked((int)(long)m.WParam) & 0xFFF0) == SC_OPEN_MAIN))
+            if (m.Msg == Native.WM_SYSCOMMAND)
             {
-                _showMain();
-                return;
+                int cmd = unchecked((int)(long)m.WParam) & 0xFFF0;
+                if (cmd == SC_RENAME_STREAM)
+                {
+                    PromptRename(this);
+                    return;
+                }
+                if (_showMain != null && cmd == SC_OPEN_MAIN)
+                {
+                    _showMain();
+                    return;
+                }
             }
             base.WndProc(ref m);
         }
@@ -475,7 +487,7 @@ namespace LiveTool.Manager
             bool live = info.State == StreamStates.Live && st != null && !_stopping;
             var since = st != null ? StreamStatus.ParseIso(st.LiveSinceUtc) : null;
             SetText(_m["FPS"], live && st.Fps > 0 ? st.Fps.ToString("0", CultureInfo.InvariantCulture) : "–");
-            SetText(_m["Bitrate"], live && st.BitrateKbps > 0 ? st.BitrateKbps.ToString("0", CultureInfo.InvariantCulture) + " kbps" : "–");
+            SetText(_m["Bitrate"], live ? ProcessUtil.FormatBitrate(st.BitrateKbps) : "–");
             SetText(_m["Tốc độ"], live && st.Speed > 0 ? st.Speed.ToString("0.00", CultureInfo.InvariantCulture) + "x" : "–");
             var spColor = live && st.Speed > 0 && st.Speed < 0.95 ? Theme.Danger : Theme.Text;
             if (_m["Tốc độ"].ForeColor != spColor) _m["Tốc độ"].ForeColor = spColor;
@@ -488,6 +500,8 @@ namespace LiveTool.Manager
                 tipParts.Add("Engine không phản hồi; Tự phục hồi sẽ bật lại (nếu đã bật).");
             else if (st != null && alive && Cfg.RunMode != RunModes.Stopped && !string.IsNullOrEmpty(st.ScheduleText))
                 tipParts.Add(st.ScheduleText);
+            if (st != null && alive && Cfg.RunMode != RunModes.Stopped && st.UsingBackupServer)
+                tipParts.Add("Đang dùng máy chủ dự phòng YouTube (?backup=1).");
             var err = st != null && alive && Cfg.RunMode != RunModes.Stopped ? (st.LastError ?? "") : "";
             if (string.IsNullOrEmpty(err) && Cfg.ActiveVideos().Any(v => v.Critical))
                 err = "Có video RTMP không nhận: xem Chi tiết → Video.";
@@ -526,6 +540,7 @@ namespace LiveTool.Manager
             var disk = StreamConfig.Load(P);
             if (disk != null)
             {
+                if (!string.IsNullOrEmpty(disk.Name)) Cfg.Name = disk.Name;
                 Cfg.Server = disk.Server;
                 Cfg.ExtraOutputArgs = disk.ExtraOutputArgs;
                 Cfg.StallTimeoutSec = disk.StallTimeoutSec;
@@ -561,6 +576,50 @@ namespace LiveTool.Manager
                 "Nên bấm Chuẩn hoá ở Chi tiết → Video trước.", "Vẫn bắt đầu", false);
         }
 
+        bool ConfirmDuplicateKeyBeforeStart()
+        {
+            var key = Cfg.GetStreamKey();
+            if (string.IsNullOrEmpty(key)) return true;
+            var dupStream = StreamRepository.FindDuplicateKeyStream(P.AppDir, P.DataDir, key, P.Dir);
+            if (dupStream == null) return true;
+            return FluentDialog.Confirm(DialogOwner, "Trùng Stream Key",
+                "Stream key của luồng này trùng với luồng \"" + dupStream + "\".",
+                "Mỗi luồng chạy song song phải dùng 1 Stream Key riêng; dùng trùng key sẽ khiến 2 luồng đá nhau ngắt sóng liên tục.",
+                "Vẫn bắt đầu", false);
+        }
+
+        public bool RenameStream(string newName, out string error)
+        {
+            if (!StreamProvisioner.RenameStreamDisplayName(P, newName, out error))
+                return false;
+            var trimmed = newName.Trim();
+            Cfg.Name = trimmed;
+            try { if (File.Exists(P.ConfigFile)) _cfgStamp = File.GetLastWriteTimeUtc(P.ConfigFile); } catch { }
+            RefreshImmediate();
+            if (_detailsForm != null && !_detailsForm.IsDisposed)
+                _detailsForm.RefreshStatus(ProcessUtil.IsEngineRunning(P));
+            return true;
+        }
+
+        public bool PromptRename(IWin32Window owner = null)
+        {
+            var cur = string.IsNullOrEmpty(Cfg.Name) ? P.Name : Cfg.Name;
+            var next = FluentDialog.Prompt(owner ?? DialogOwner, "Đổi tên luồng",
+                "Chỉ đổi tên hiển thị của luồng (giữ nguyên thư mục, không làm gián đoạn luồng đang phát).",
+                cur,
+                val => StreamProvisioner.ValidateDisplayName(P.AppDir, P.DataDir, P.Dir, val),
+                "Lưu tên");
+            if (next == null) return false;
+            if (string.Equals(next, cur, StringComparison.Ordinal)) return true;
+            string err;
+            if (!RenameStream(next, out err))
+            {
+                FluentDialog.Error(owner ?? DialogOwner, "Không đổi được tên luồng", err);
+                return false;
+            }
+            return true;
+        }
+
         void RunNow()
         {
             var name = string.IsNullOrEmpty(Cfg.Name) ? P.Name : Cfg.Name;
@@ -572,6 +631,7 @@ namespace LiveTool.Manager
                 "Chạy ngay", false)) return;
             var problem = ReadinessProblem();
             if (problem != null) { FluentDialog.Error(DialogOwner, "Chưa thể chạy", problem); return; }
+            if (!ConfirmDuplicateKeyBeforeStart()) return;
             Cfg.Schedule.Kind = ScheduleConfig.KindAlways;
             Cfg.Schedule.OnceStart = "";
             Cfg.RunMode = Cfg.Schedule.RunModeWhenStarted;
@@ -587,6 +647,7 @@ namespace LiveTool.Manager
             var problem = ReadinessProblem();
             if (problem != null) { FluentDialog.Error(DialogOwner, "Chưa thể bắt đầu", problem); return; }
             if (!ConfirmBadVideos()) return;
+            if (!ConfirmDuplicateKeyBeforeStart()) return;
             Cfg.RunMode = Cfg.Schedule.RunModeWhenStarted;
             SaveConfig(false);
             EnsureEngine();
@@ -673,19 +734,6 @@ namespace LiveTool.Manager
                     }
                 }
             }, out cancelled);
-        }
-
-        internal void AskApplyNow()
-        {
-            if (Cfg.RunMode == RunModes.Stopped || !ProcessUtil.IsEngineRunning(P)) return;
-            if (FluentDialog.Confirm(DialogOwner, "Áp dụng ngay?",
-                "Luồng gián đoạn khoảng 5 giây. Chọn Huỷ để áp dụng ở lần chạy lại sau.", null, "Áp dụng ngay", false))
-                RequestRestart();
-        }
-
-        internal void RequestRestart()
-        {
-            try { JsonFile.WriteTextAtomic(P.CommandFile, "restart"); } catch { }
         }
 
         // ======================= Chi tiết =======================

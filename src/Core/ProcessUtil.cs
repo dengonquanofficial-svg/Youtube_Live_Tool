@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -471,6 +472,13 @@ namespace LiveTool.Core
             if (bytes >= 1L << 20) return (bytes / (double)(1L << 20)).ToString("0.0") + " MB";
             if (bytes >= 1L << 10) return (bytes / 1024.0).ToString("0") + " KB";
             return bytes + " B";
+        }
+
+        public static string FormatBitrate(double kbps)
+        {
+            if (kbps <= 0) return "–";
+            if (kbps >= 10000) return (kbps / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " Mbps";
+            return kbps.ToString("0", CultureInfo.InvariantCulture) + " kbps";
         }
 
         /// <summary>Đặt tham số dòng lệnh Windows an toàn.</summary>

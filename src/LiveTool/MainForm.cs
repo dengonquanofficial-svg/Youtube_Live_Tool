@@ -120,6 +120,8 @@ namespace LiveTool.Manager
 
             _table = _page.Add(new StreamTable());
             _table.OpenClicked += e => OpenPopup(e.Paths);
+            _table.DetailsClicked += e => OpenPopup(e.Paths, 0);
+            _table.RenameClicked += RenameStreamFromMain;
             _table.DeleteClicked += DeleteStream;
 
             _timer = new System.Windows.Forms.Timer { Interval = 2000 };
@@ -624,6 +626,31 @@ namespace LiveTool.Manager
                         string.Join("\n", left.Take(6).ToArray()) + (left.Count > 6 ? "\n..." : "") + "\n\nĐóng chương trình đó rồi bấm Xoá lần nữa.");
             }
             catch (Exception ex) { FluentDialog.Error(this, "Không xoá được luồng", ex.Message); }
+            RefreshAllAsync();
+        }
+
+        internal StreamTable TableControl { get { return _table; } }
+
+        void RenameStreamFromMain(StreamEntry e)
+        {
+            if (e == null || e.Paths == null) return;
+            StreamPopupForm openPf;
+            if (_popups.TryGetValue(e.Paths.Dir, out openPf) && openPf != null && !openPf.IsDisposed)
+            {
+                openPf.PromptRename(this);
+                return;
+            }
+            var cfg = StreamConfig.Load(e.Paths);
+            var cur = cfg != null && !string.IsNullOrEmpty(cfg.Name) ? cfg.Name : e.Paths.Name;
+            var next = FluentDialog.Prompt(this, "Đổi tên luồng",
+                "Chỉ đổi tên hiển thị của luồng (giữ nguyên thư mục, không làm gián đoạn luồng đang phát).",
+                cur,
+                val => StreamProvisioner.ValidateDisplayName(_appDir, _dataDir, e.Paths.Dir, val),
+                "Lưu tên");
+            if (next == null || string.Equals(next, cur, StringComparison.Ordinal)) return;
+            string err;
+            if (!StreamProvisioner.RenameStreamDisplayName(e.Paths, next, out err))
+                FluentDialog.Error(this, "Không đổi được tên luồng", err);
             RefreshAllAsync();
         }
 

@@ -73,7 +73,9 @@ namespace LiveTool.Manager
                 _key.SetBounds(0, 0, boxW, keyBox.ClientSize.Height);
                 show.SetBounds(keyBox.ClientSize.Width - btnW, 0, btnW, keyBox.ClientSize.Height);
             };
-            info.Add(new SettingRow("Stream key", "Lấy trong YouTube Studio → Phát trực tiếp. Key được mã hoá khi lưu.", keyBox, 340));
+            const string keyHint = "Lấy trong YouTube Studio → Phát trực tiếp. Mỗi luồng chạy song song PHẢI dùng một Stream Key riêng trong YouTube Studio; dùng trùng key sẽ khiến 2 luồng đá nhau. Key được mã hoá khi lưu.";
+            UiKit.Hint(_key, keyHint);
+            info.Add(new SettingRow("Stream key", keyHint, keyBox, 340));
 
             page.Add(UiKit.Heading("Lịch phát (Giờ Việt Nam UTC+7)", null));
             _schedule = page.Add(new ScheduleEditor(_cfg.Schedule));
@@ -90,10 +92,20 @@ namespace LiveTool.Manager
         {
             var name = _name.Text.Trim();
             var key = _key.Text.Trim();
-            var err = StreamProvisioner.ValidateName(_dataDir, name);
+            var err = StreamProvisioner.ValidateName(_dataDir, name)
+                ?? StreamProvisioner.ValidateDisplayName(_appDir, _dataDir, null, name);
             if (err != null) { FluentDialog.Error(this, "Tên luồng chưa hợp lệ", err); _name.Focus(); return; }
             if (key.Length == 0) { FluentDialog.Error(this, "Thiếu stream key", "Hãy nhập stream key."); _key.Focus(); return; }
             if (key.IndexOfAny(new[] { ' ', '\t', '/', '\\', '"' }) >= 0) { FluentDialog.Error(this, "Stream key không hợp lệ", "Key không được chứa dấu cách, / hoặc \\."); return; }
+            var dupStream = StreamRepository.FindDuplicateKeyStream(_appDir, _dataDir, key, null);
+            if (dupStream != null && !FluentDialog.Confirm(this, "Trùng Stream Key",
+                "Stream key này đang được dùng bởi luồng \"" + dupStream + "\".",
+                "Mỗi luồng chạy song song phải dùng 1 Stream Key riêng; dùng trùng key sẽ khiến 2 luồng đá nhau ngắt sóng liên tục.",
+                "Vẫn tạo", false))
+            {
+                _key.Focus();
+                return;
+            }
             if (_cfg.Videos.Count == 0) { FluentDialog.Error(this, "Chưa có video", "Bấm \"+ Thêm video\" hoặc kéo thả file vào danh sách."); return; }
             var missing = _cfg.Videos.FirstOrDefault(v => !File.Exists(_staging.VideoPath(v.File)));
             if (missing != null) { FluentDialog.Error(this, "Thiếu file", "Không thấy " + missing.File + "."); return; }
